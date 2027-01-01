@@ -11860,9 +11860,14 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       let price (m : Float) :=
         full + max 0 (targetTail + (sync m + latency + tracking) + (carried + skipCost) - repaid)
       let clock := sync curve.moment
-      let total := price curve.moment
+      let moments (r : Fin R) :=
+        ProbeGrid.initialEnergy cfg p r (curve.tests.map (·.deadline)) + curve.charges.get r
+      let (lt, tr) := ProbeGrid.playbackCharges cfg p c pi pairs moments
+      let total := full + max 0 (targetTail + (clock + lt + tr) + (carried + skipCost) - repaid)
       unless clock.isFinite && 0 ≤ clock && total.isFinite && full ≤ total &&
-          curve.moment ≤ alone && total ≤ price alone do
+          curve.moment ≤ alone && (total ≤ price curve.moment || agrees total (price curve.moment)) &&
+          agrees (speakerMean moments) curve.moment && (List.finRange R).all (fun r => 0 ≤ moments r) &&
+          0 ≤ lt && (lt ≤ latency || agrees lt latency) && 0 ≤ tr && (tr ≤ tracking || agrees tr tracking) do
         throw (IO.userError "Invalid bound from playback timestamps")
       best := min upper total
       reportPlaybackExposure cfg p label pi pairs width row
@@ -11877,9 +11882,12 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
         s!"RMS ms {fmtF (1000*Float.sqrt alone) 6} single U {fmtF (min upper (price alone)) 6}")
       IO.println s!"{label} playback margins s [{margins}] slots [{slots}]"
       IO.println (s!"{label} playback deadlines ms [{deadlines}] RMS ms {fmtF (1000*Float.sqrt curve.moment) 6} " ++
-        s!"sync /s {fmtF clock 6} previous U {fmtF upper 6} saved /s {fmtF (upper-best) 6} " ++
-        s!"from layers /s {fmtF (min upper (price alone) - best) 6} " ++
+        s!"sync /s {fmtF clock 6} previous U {fmtF upper 6} saved /s {fmtF (upper-min upper (price curve.moment)) 6} " ++
+        s!"from layers /s {fmtF (min upper (price alone) - min upper (price curve.moment)) 6} " ++
         s!"same deadlines without path credit U {fmtF (min upper (price (curve.moment+curve.pathSaving))) 6}")
+      IO.println (s!"{label} playback timing /s latency {fmtF lt 6} from {fmtF latency 6} " ++
+        s!"tracking {fmtF tr 6} from {fmtF tracking 6} " ++
+        s!"previous U {fmtF (min upper (price curve.moment)) 6} saved /s {fmtF (min upper (price curve.moment) - best) 6}")
   let upper := best
   unless upper.isFinite && floor.isFinite && 0 ≤ floor && floor ≤ upper &&
       playbackRateCap c.missed rate ≤ upper do

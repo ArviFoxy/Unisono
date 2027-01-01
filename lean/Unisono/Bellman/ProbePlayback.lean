@@ -556,12 +556,12 @@ section Moment
 variable (pairs : ℕ)
 
 def reserved (p : U) (j : Fin R) (n : ℕ) :=
-  max (sharedWidth dep la c kn p j n) (radius cfg tp j (cost))
+  max (width dep la c kn p j n) (radius cfg tp j (cost))
 
 local notation "basis" r:max => energy cfg tp r (cost)
 local notation "plans" => List (PlaybackPlan dep la c kn)
 local notation "actual" p:max j:max n:max =>
-  ENNReal.ofReal ((E * sharedWidth dep la c kn p j n)^2)
+  ENNReal.ofReal ((E * width dep la c kn p j n)^2)
 local notation "upper" j:max => radius cfg tp j B
 local notation "startAt" j:max => radius cfg tp j (cost)
 local notation "limitAt" j:max => max (gateAt j) (baseRttCeiling B kn.maxReplyLag)
@@ -712,8 +712,8 @@ private theorem final_width (j : Fin R) (p : U) (n : ℕ) (hr : dep.host j ≠ d
 include hk in
 private theorem final_paid (j : Fin R) (p : U) (n : ℕ) (hc : covered dep j (gateAt j) p) :
     actual p j n ≤ ENNReal.ofReal (basis j) + finalCharge dep la c q j p n := by
-  obtain ⟨h₀,hw⟩ := sharedWidth_mem dep la c hk p j n
-  have h := hw.trans (final_width dep la c hk q j p n hc.1)
+  have h₀ := (width_mem dep la c hk p j n).1
+  have h := final_width dep la c hk q j p n hc.1
   rw [energy_eq,finalCharge,unpaidRoute,ite_eq_left hc]
   refine (ENNReal.ofReal_le_ofReal (pow_le_pow_left₀ (mul_nonneg (Real.exp_pos _).le h₀)
     (mul_le_mul_of_nonneg_left h (Real.exp_pos _).le) 2)).trans ?_
@@ -725,10 +725,10 @@ include hk in
 private theorem actual_le (p : U) (j : Fin R) (n : ℕ) {x : ℝ}
     (h : width dep la c kn p j n ≤ radius cfg tp j x) :
     actual p j n ≤ ENNReal.ofReal (energy cfg tp j x) := by
-  have hw := sharedWidth_mem dep la c hk p j n
+  have hw := width_mem dep la c hk p j n
   rw [energy_eq]
   exact ENNReal.ofReal_le_ofReal (pow_le_pow_left₀ (mul_nonneg (Real.exp_pos _).le hw.1)
-    (mul_le_mul_of_nonneg_left (hw.2.trans h) (Real.exp_pos _).le) 2)
+    (mul_le_mul_of_nonneg_left h (Real.exp_pos _).le) 2)
 
 include hk in
 private theorem on_time_or_paid [Fintype H] (j : Fin R) (last : Bool) (p : U) (n : ℕ)
@@ -811,32 +811,53 @@ private theorem frame_paid [Fintype H] (j : Fin R) (p : U) (n : ℕ) (qs : plans
 
 variable (rest : List (PlaybackPlan dep la c kn))
 
-/-- Sum the increments per speaker before averaging. The list and
-all its tests are analysis inputs fixed before the world is drawn. -/
-def playbackPrice := speakerMean fun j =>
-  basis j + layersAt dep la c pairs j (q :: rest)
+/-- The first radius and all remaining increments for one speaker.
+The list is fixed before drawing the world. -/
+def playbackPriceAt (j : Fin R) := basis j + layersAt dep la c pairs j (q :: rest)
+
+def playbackPrice := speakerMean (playbackPriceAt dep la c q pairs rest)
+
+include hk in
+private theorem reserved_charge [Fintype H] (j : Fin R) :
+    PrefixCharge dep (fun p n => ENNReal.ofReal ((E * reserved dep la c q p j n)^2))
+      (playbackPriceAt dep la c q pairs rest j) := by
+  have hb : 0 ≤ basis j := by rw [energy_eq]; exact sq_nonneg _
+  refine ((PrefixCharge.ofCharge (Charge.const (dep := dep) hb)).add
+    (payments_rate dep la c hk pairs j (q :: rest))).mono ?_
+  intro p n
+  have ht := frame_paid dep la c hk j p n (q :: rest)
+  rw [List.map_cons,ordinary_eq dep la c hk q j] at ht
+  unfold reserved
+  rcases le_total (width dep la c kn p j n) (radius cfg tp j (cost)) with hu|hu
+  · rw [max_eq_right hu,energy_eq]
+    exact le_add_right le_rfl
+  rw [max_eq_left hu]
+  exact ht
+
+include hk in
+/-- The actual clock width before the listener-count discount. A single
+speaker may still pay for latency and for deviation from the target. -/
+theorem playback_width_bound [Fintype H] (j : Fin R) :
+    FrameBound dep (fun p n => E * width dep la c kn p j n)
+      (Real.sqrt (playbackPriceAt dep la c q pairs rest j)) := by
+  have h := reserved_charge dep la c hk q pairs rest j
+  refine ⟨Real.sqrt_nonneg _, ?_⟩
+  rw [Real.sq_sqrt h.nonneg]
+  refine (h.mono (g := fun p n => actual p j n) ?_).bound
+  intro p n
+  exact ENNReal.ofReal_le_ofReal (pow_le_pow_left₀
+    (mul_nonneg (Real.exp_pos _).le (width_mem dep la c hk p j n).1)
+    (mul_le_mul_of_nonneg_left (le_max_left ..) (Real.exp_pos _).le) 2)
 
 include hk in
 theorem playback_moment [Fintype H] (hR : 0 < R) :
     0 ≤ playbackPrice dep la c q pairs rest ∧ ProbeBand.widthMoment dep (reserved dep la c q) ≤
       ENNReal.ofReal (playbackPrice dep la c q pairs rest) := by
-  have hb (j : Fin R) : 0 ≤ basis j := by rw [energy_eq]; exact sq_nonneg _
-  have h := PrefixCharge.mean hR fun j =>
-    (PrefixCharge.ofCharge (Charge.const (dep := dep) (hb j))).add
-      (payments_rate dep la c hk pairs j (q :: rest))
+  have h := PrefixCharge.mean hR (reserved_charge dep la c hk q pairs rest)
   refine ⟨h.nonneg,(h.mono (g := fun p n =>
     ENNReal.ofReal ((ProbeBand.rms fun j => E * reserved dep la c q p j n)^2)) ?_).bound⟩
   intro p n
   rw [ProbeBand.rms_sq_eq hR]
-  refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) zero_le
-  have ht := frame_paid dep la c hk j p n (q :: rest)
-  rw [List.map_cons,ordinary_eq dep la c hk q j] at ht
-  unfold reserved
-  rcases le_total (sharedWidth dep la c kn p j n) (radius cfg tp j (cost)) with hu|hu
-  · rw [max_eq_right hu,energy_eq]
-    exact le_add_right le_rfl
-  rw [max_eq_left hu]
-  exact ht
 
 include hk in
 private theorem reserve_le (p : U) (j : Fin R) (i : ℕ) :
@@ -849,7 +870,8 @@ private theorem reserve_le (p : U) (j : Fin R) (i : ℕ) :
   · rw [add_zero]
     exact ENNReal.ofReal_le_ofReal (pow_le_pow_left₀
       (mul_nonneg (Real.exp_pos _).le (sharedWidth_mem dep la c hk p j i).1)
-      (mul_le_mul_of_nonneg_left (le_max_left ..) (Real.exp_pos _).le) 2)
+      (mul_le_mul_of_nonneg_left ((sharedWidth_mem dep la c hk p j i).2.trans
+        (le_max_left ..)) (Real.exp_pos _).le) 2)
   next h =>
     rw [sharedWidth,uncovered_width dep la c p j h,mul_zero,mul_zero,
       zero_pow (by decide : 2 ≠ 0),ENNReal.ofReal_zero,zero_add,
@@ -859,7 +881,7 @@ end Moment
 
 section Cost
 variable [Fintype H] (pairs : ℕ) (rest : List (PlaybackPlan dep la c kn))
-local notation "bill" => reservedTimingRate dep la c kn pairs (playbackPrice dep la c q pairs rest)
+local notation "bill" => reservedTimingRate dep la c kn pairs (playbackPriceAt dep la c q pairs rest)
 
 /-- A bound on the implemented controller. It remains a coarse
 finiteness bound even when the clock allowance improves. -/
@@ -874,7 +896,8 @@ private theorem playback_timing (hR : 0 < R) :
   obtain ⟨hn,hm⟩ := playback_moment dep la c hk q pairs rest hR
   exact reserved_timing_bound dep la c hk pairs hR
     (mul_nonneg (add_nonneg hx.first hx.second) c.missed.coe_nonneg)
-    (fun j => energy cfg tp j (cost)) q.reserve (reserved dep la c q) hn hm (reserve_le dep la c hk q)
+    (fun j => energy cfg tp j (cost)) q.reserve (reserved dep la c q) hn hm
+    (playback_width_bound dep la c hk q pairs rest) (reserve_le dep la c hk q)
 
 include hk in
 theorem controller_le_playback (hR : 0 < R) {z : ℝ} (hz : 0 < z) :

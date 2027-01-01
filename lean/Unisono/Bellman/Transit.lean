@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
-public import Unisono.Bellman.Recovery
+public import Unisono.Bellman.ProbePlayback
 public import Unisono.Bellman.SenderClock
 public import Unisono.Bellman.ProbePrice
 public import Unisono.Bellman.TransitDirection
@@ -34,6 +34,31 @@ open Unisono.Spec.Processes (backlog)
 
 variable [pop : WorldPrior ℝ] [DecidableEq H] [TimingSupport pop]
   (dep : Deployment H R)
+section PlaybackClock
+
+variable (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
+
+variable (kn) in
+/-- Fixed charge in the service comparison. An empty list keeps the
+admission estimate, including when no deadline passes the reserve test. -/
+def clockFixed (pairs : ℕ) (a : ℝ) : List (ProbeGrid.PlaybackPlan dep la c kn) → ℝ≥0∞
+  | [] => splitTimingRate dep la c kn pairs a
+  | q :: qs => splitPlaybackRate dep la c kn pairs a
+      (ProbeGrid.playbackPriceAt dep la c q pairs qs)
+
+include hk in
+theorem playback_clock_split [Fintype H] (pairs : ℕ) (hR : 0 < R) {a : ℝ} (ha : 0 < a)
+    (plans : List (ProbeGrid.PlaybackPlan dep la c kn)) :
+    Balance.TimingSplit dep la c kn (ProbeBand.clockPrefix dep la c kn a)
+      (clockFixed dep la c kn pairs a plans) := by
+  cases plans with
+  | nil => exact splitTiming_bounds dep la c hk pairs hR ha
+  | cons q qs =>
+    exact splitPlayback_bounds dep la c hk pairs hR ha
+      (ProbeGrid.playback_width_bound dep la c hk q pairs qs)
+
+end PlaybackClock
+
 local notation "W" => unifiedWorld dep
 local notation "slow" => (dep.rate / Real.exp maxClockLogRate)
 
@@ -1537,37 +1562,39 @@ private theorem receiver_add_timing (pairs : ℕ) {residual : Time → U → ℝ
     (mul_le_mul_right (wireDebit_le dep τs cuts hcut hc hR pairs) _) (add_le_add le_rfl hj))
 
 local notation "probePrefix" a:max => ProbeBand.clockPrefix dep la c kn a
-local notation "clockPrice" pairs:max a:max =>
-  timingPrice pairs (splitTimingRate dep la c kn pairs a) (probePrefix a)
+local notation "clockPrice" pairs:max a:max plans:max =>
+  timingPrice pairs (clockFixed dep la c kn pairs a plans) (probePrefix a)
 local notation "clockEarned" a:max => timingEarned (probePrefix a)
 
 omit hp hf ht in
 /-- The settled part of betweenLoss can pay clock error out of the
 same receiver credit as service, at any positive timing split. -/
 theorem settledBetween_add_clock_le (pairs : ℕ) {a : ℝ} (ha : 0 < a)
-    (clip : ℝ≥0) (n : ℕ → ℕ) :
+    (clip : ℝ≥0) (n : ℕ → ℕ)
+    (plans : List (ProbeGrid.PlaybackPlan dep la c kn) := []) :
     limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + clockEarned a ≤
-    (Z).avgExpectedCost unifiedMeasure (W) la c + clockPrice pairs a :=
+    (Z).avgExpectedCost unifiedMeasure (W) la c + clockPrice pairs a plans :=
   (add_le_add (settledBetween_le_receiver dep la c clip hk n) le_rfl).trans
     (receiver_add_timing dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
       hcells hδ selected hd hz hβ b x hx pairs
-      (splitTiming_bounds dep la c hk pairs hR ha))
+      (playback_clock_split dep la c hk pairs hR ha plans))
 
 omit hp hf ht in
 /-- On each short route the remaining service term now uses failed
 local guard tests and movement of the proposed intervals. The charge
 for probe error still shares credit with actual first crossings. -/
 theorem settledBetween_add_motion_le (pairs : ℕ) {a step : ℝ} (ha : 0 < a) (hs : 0 < step)
-    (guide : U → Fin R → ℕ → Option (ℝ × ℝ)) (clip : ℝ≥0) (n : ℕ → ℕ) :
+    (guide : U → Fin R → ℕ → Option (ℝ × ℝ)) (clip : ℝ≥0) (n : ℕ → ℕ)
+    (plans : List (ProbeGrid.PlaybackPlan dep la c kn) := []) :
     limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + gross ≤
     (Z).avgExpectedCost unifiedMeasure (W) la c +
-      ((splitTimingRate dep la c kn pairs a + (rough + jump)) +
+      ((clockFixed dep la c kn pairs a plans + (rough + jump)) +
         (c.missed * debit dep τs cuts pairs +
           RequestBuffer.motionCost dep la c hk τs cuts (probePrefix a) step guide) +
         beaconBill pairs) := by
   refine (add_le_add le_rfl (le_add_right le_rfl)).trans
     ((settledBetween_add_clock_le dep τs cuts hcut hc hR la c hk hb hfit start δ limit β
-      maxQuiet hcells hδ selected hd hz hβ b x hx pairs ha clip n).trans ?_)
+      maxQuiet hcells hδ selected hd hz hβ b x hx pairs ha clip n plans).trans ?_)
   exact add_le_add le_rfl (add_le_add (add_le_add le_rfl (add_le_add le_rfl
     (RequestBuffer.clockCost_le_motion dep la c hk τs hb cuts (probePrefix a) step guide hs))) le_rfl)
 
@@ -1575,31 +1602,33 @@ omit hp hf ht in
 /-- Compare to all admissible policies. The outstanding decisions and
 the joint service and clock rate remain in the bound. -/
 theorem excess_le_clock (pairs : ℕ) {a : ℝ} (ha : 0 < a)
-    {Msg : Type} {σ : CodedSolution H R Msg} (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
+    {Msg : Type} {σ : CodedSolution H R Msg} (hσ : UnifiedCompared dep la c kn.speedBound Msg σ)
+    (plans : List (ProbeGrid.PlaybackPlan dep la c kn) := []) :
     (P).avgExpectedCost unifiedMeasure (W) la c -
       σ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
       min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c +
-        clockPrice pairs a - clockEarned a)) atTop :=
+        clockPrice pairs a plans - clockEarned a)) atTop :=
   excess_le_priced dep hR la c hk pairs (ENNReal.add_ne_top.mpr
     ⟨ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top,
       RequestBuffer.clockCredit_ne_top dep la c hk τs hR cuts (probePrefix a)⟩)
     (receiver_add_timing dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
       hcells hδ selected hd hz hβ b x hx pairs
-      (splitTiming_bounds dep la c hk pairs hR ha)) hσ
+      (playback_clock_split dep la c hk pairs hR ha plans)) hσ
 
 omit hf ht in
 /-- A comparison to silence under the full prior. Counting only the
 first crossing of each source frame avoids crediting any replay twice.
 A positive saving still requires control of the residual rates. -/
-theorem controller_add_clock_le (pairs : ℕ) {a : ℝ} (ha : 0 < a) :
+theorem controller_add_clock_le (pairs : ℕ) {a : ℝ} (ha : 0 < a)
+    (plans : List (ProbeGrid.PlaybackPlan dep la c kn) := []) :
     (P).avgExpectedCost unifiedMeasure (W) la c + clockEarned a ≤
-    (Z).avgExpectedCost unifiedMeasure (W) la c + (clockPrice pairs a + late) := by
+    (Z).avgExpectedCost unifiedMeasure (W) la c + (clockPrice pairs a plans + late) := by
   refine (add_le_add (controller_le_receiver dep la c hR hp) le_rfl).trans ?_
   rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
   exact add_le_add (receiver_add_timing dep τs cuts hcut hc hR la c hk hb hfit start δ
     limit β maxQuiet hcells hδ selected hd hz hβ b x hx pairs
-      (splitTiming_bounds dep la c hk pairs hR ha)) le_rfl
+      (playback_clock_split dep la c hk pairs hR ha plans)) le_rfl
 
 local notation "readPrefix" u:max v:max => Readout.readingPrefix dep la c hk u v
 local notation "readPrice" pairs:max u:max v:max =>

@@ -4801,6 +4801,30 @@ mean over speakers.
 
     synchronization charge ≤ c.sync × (√ProbeGrid.base + √m)²
 
+[`playback_width_bound`](../lean/Unisono/Bellman/ProbePlayback.lean)
+keeps each speaker's moment mⱼ before averaging. The deadline proof
+bounds the full clock width at the selected crossing. Applying the
+listener-count discount here would lose the error on frames heard by
+one speaker alone. Those frames still incur latency and tracking costs.
+
+Let Dⱼ be the RMS allowance for drift and device readings with zero
+fixed clock error. Let L be `latencySeconds` and Tⱼ be `trackingRadius`.
+[`playbackCharges`](../lean/Unisono/Bellman/PlaybackKernel.lean) uses
+
+    eⱼ = min(lateRmsⱼ, Dⱼ + √mⱼ)
+    latency charge ≤ c.latency × meanⱼ (L + eⱼ)
+    tracking charge ≤ c.tracking × meanⱼ (Tⱼ + eⱼ)² + target tail
+
+For each speaker the proof measures the positive excess of the actual
+delay above the smaller of the guard and the command envelope, with
+the usual finite startup allowance. Missing crossings have zero excess.
+Both the admission calculation and the probe calculation bound the RMS
+of this same measurable quantity, so the smaller estimate is valid.
+The triangle inequality handles dependence between clock, device and
+target errors. The startup contribution vanishes in the long-run rate.
+The fourth-moment target tail and the credit for unplayed frames stay
+unchanged.
+
 [`PrefixCharge`](../lean/Unisono/Bellman/ProbePrice.lean) bounds the
 accumulated cost up to each horizon by a measurable function of the
 world. For the delay term this is an integral over physical time.
@@ -4830,7 +4854,7 @@ applies the timing estimate to the part of `betweenLoss` settled at
 successive handovers. It takes the smallest of the existing settled
 rate, the full cost bound and the following sum.
 
-    reservedTimingRate(m) + c.roughness × Pace.roughRate + serviceExcessRate
+    reservedTimingRate((mⱼ)ⱼ) + c.roughness × Pace.roughRate + serviceExcessRate
 
 The last term charges misses and extra skips above the compulsory
 callback cost. The inequality holds for any number of handovers per
@@ -4851,9 +4875,11 @@ window. The uncapped test remains available. For use before another
 deadline it selects a test by the mean price per unit increment,
 including the guard error. It also prices the same candidates as
 a final deadline, including the propagation deduction. It then
-works backwards, retaining the cheapest
-sequence starting at each deadline. An earlier test only needs
-the next deadline and the remaining charges. A single deadline is
+works backwards, retaining the sequence with the lowest mean clock
+moment starting at each deadline. An earlier test only needs the next
+deadline and the remaining charges. The evaluator computes eⱼ for
+the selected sequence. The search can miss a sequence with a higher
+mean clock moment and lower combined timing cost. A single deadline is
 always a candidate. This search makes no claim of a best possible
 packet test or an optimal playback decision. The `playback exposure`
 rows break down the best single test for the chosen length by speaker.
@@ -4880,27 +4906,29 @@ The earlier calculation chose a 1.429 ms cutoff, with a larger
 route tail of 0.53166 and a smaller queue charge of 0.18992.
 
 The Float RMS allowance across the three deadlines falls from
-92.468 to 92.074 ms. Synchronization still accounts for 544,060.08
-of 544,625.43 cost units/s. A single deadline gives 547,724.63.
+92.468 to 92.074 ms. Using the deadlines for synchronization alone
+gives 544,625.43 cost units/s. A single deadline gives 547,724.63.
 Keeping the three deadlines with no propagation deduction on the
-last fallback gives 555,184.05.
+last fallback gives 555,184.05. Reusing the selected sequence for
+individual timing reduces the latency allowance from 21.16 to 21.05
+and tracking from 425.73 to 421.40. Synchronization still accounts
+for 544,060.08 of the new 544,621.00 cost units/s.
 
-The table compares the previous upper estimate counting jitter
-marks on all routes with the estimate using the common cutoff and
-the two threshold candidates. Both searches allow P₀ and W/2 and
-use the same receiver, prior, retry ceilings and guard margins.
-U and the comparator floor F are in cost units/s. S is the lower
-bound on the cost of silence.
+The table compares the Float upper estimates U before and after
+reusing each speaker's moment for latency and tracking. Both columns
+use the same receiver, prior and probe search. U and the comparator
+floor F are in cost units/s. S is the lower bound on the cost of
+silence. The ratios use the last U column.
 
-| Profile | U before | U with common cutoff | F | U/F | 2U/S |
+| Profile | U before | U with all timing charges refined | F | U/F | 2U/S |
 |---|---:|---:|---:|---:|---:|
 | Unit | 48,112.21 | 48,112.21 | 0.0156254 | 3,079,104.6 | 2.0057 |
-| HiFi | 548,745.55 | 544,625.43 | 0.275646 | 1,975,817.9 | 22.7041 |
-| Live | 542,857.13 | 541,210.01 | 31.2508 | 17,318.3 | 22.5617 |
-| LipSync | 804,424.87 | 803,549.26 | 0.524896 | 1,530,872.7 | 33.4980 |
-| Monitor | 634,995.39 | 634,253.65 | 749.186 | 846.6 | 26.4405 |
-| Video | 42,670,451.44 | 42,670,271.42 | 3.34377 | 12,761,118.0 | 1778.8172 |
-| Smooth | 542,865.28 | 541,218.16 | 31.2508 | 17,318.6 | 22.5620 |
+| HiFi | 544,625.43 | 544,621.00 | 0.275646 | 1,975,801.8 | 22.7039 |
+| Live | 541,210.01 | 541,168.06 | 31.2508 | 17,317.0 | 22.5599 |
+| LipSync | 803,549.26 | 801,033.70 | 0.524896 | 1,526,080.2 | 33.3931 |
+| Monitor | 634,253.65 | 633,788.85 | 749.186 | 846.0 | 26.4211 |
+| Video | 42,670,271.42 | 42,538,408.21 | 3.34377 | 12,721,682.5 | 1773.3201 |
+| Smooth | 541,218.16 | 541,176.20 | 31.2508 | 17,317.2 | 22.5603 |
 | Stage | 383,201.33 | 383,201.33 | 3,688.15 | 103.9 | 15.9747 |
 
 Stage keeps the earlier bound and Unit has no feasible list under
@@ -8704,6 +8732,14 @@ remains open. [`settledBetween_add_clock_le` and `excess_le_clock`](../lean/Unis
 use the same payment for the settled part of `betweenLoss`. The
 comparison to any admissible policy still includes unsettled decisions.
 
+[`playback_clock_split`](../lean/Unisono/Bellman/Transit.lean)
+lets all three comparisons use the [per-speaker moments](#which-probes-cover-playback)
+for the fixed latency and tracking terms in H. Passing an empty
+deadline list gives the original admission allowance. The clock
+prefix Q, service demand and spare credit stay the same for either
+choice. This keeps the entire joint balance available for bounding
+the error on the actual first crossings.
+
 The HiFi Float calculation chooses a = block duration / √ProbeBand.base.
 At 160 ms, 3.333 ms and two proof retries on the six-pair grid, it
 charges **7,692.15** fixed sync units/s and **151.53** units/s for
@@ -8711,6 +8747,10 @@ each ms² of receiver energy per second. The budget of **7,474.95**
 would cover 49.33 ms² per second if service and credit canceled.
 This energy measures the interval used by the proof. The actual
 squared synchronization error can be much smaller.
+
+The `joint budget` column and the table below use the admission allowance.
+For the same HiFi row, the latency and tracking reductions from
+`playback timing` add 4.44 units/s, bringing the budget to **7,479.39**.
 
 | Profile | Positive budgets on 280 settings | Largest joint budget per second |
 |---|---:|---:|

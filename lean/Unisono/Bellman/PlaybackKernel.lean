@@ -102,6 +102,22 @@ static charge on longer routes. The two route events are disjoint. -/
 def finalLayer (extra margin rms routes delays tail remaining : K) : K :=
   sAdd (playbackLayer extra margin rms (sSub routes tail) delays) remaining
 
+/-- RMS error for one speaker, including frames played by that speaker alone.
+The deadline moment already includes the clock stretch. Add device and
+drift errors once, and retain the admission bound if it is cheaper. -/
+def playbackReadRms (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
+    (pi : K) (pairs : Nat) (r : Fin R) (moment : K) : K :=
+  let device := sMul (sExp maxClockLogRateK) (timingFrameRms cfg p r s1 s0)
+  sMin (lateRms cfg p c pi pairs r) (sAdd device (AlgScalar.sqrt moment))
+
+/-- Prices from the same deadlines as the synchronization calculation.
+Keep each speaker's own error inside the square for target tracking. -/
+def playbackCharges (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
+    (pi : K) (pairs : Nat) (moment : Fin R → K) : K × K :=
+  let e r := playbackReadRms cfg p c pi pairs r (moment r)
+  (sMul c.latency (speakerMean fun r => sAdd (latencySeconds cfg p) (e r)),
+   sMul c.tracking (speakerMean fun r => square (sAdd (trackingRadius cfg p c r) (e r))))
+
 end Unisono.Solutions.Tight.Bellman.ProbeGrid
 
 namespace Unisono.Solutions.Tight.Bellman.OfferCone

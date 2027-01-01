@@ -399,11 +399,14 @@ both observation lengths. A longer interval fits more probes but
 requires looking further back, which exposes more possible delays.
 In HiFi the calculation uses 7.5 seconds. It counts extreme jitter
 only on routes inside the round-trip cutoff and compares two jitter
-thresholds. These changes lower the Float upper estimate from 548,746
-to 544,625 cost units/s. Synchronization still accounts for 544,060.
-The receiver is unchanged. Silence costs about 48,000 units/s.
-The upper bound remains a **coarse finiteness bound**.
-It gives no guarantee of good playback.
+thresholds. This gives a Float upper estimate of 544,625 cost units/s.
+
+The `playback timing` row reuses those deadlines for latency and target
+tracking. It keeps each speaker's own clock error, including frames heard
+by only one speaker. Such frames pay zero for synchronization. In HiFi
+the upper estimate falls by just 4.44 to 544,621 cost units/s.
+Synchronization alone accounts for 544,060. The receiver is unchanged.
+Silence costs about 48,000 units/s. This is a **coarse finiteness bound**.
 
 `PrefixSkips` checks a [bound on skipped source frames](docs/theorems.md#skips-from-requested-positions).
 It uses the positions requested by the receiver. Ordinary speed-limited
@@ -1148,7 +1151,9 @@ on the timing cost to establish savings by this route.
 
 The `joint budget` column at the 160 ms setting is **7,475 cost
 units/s**. It must cover the full receiver clock charge and the remaining
-service cost, after credit. The +2,350 margin above pays part of
+service cost, after credit. Using the per-speaker estimates in
+`playback timing` adds 4.44 units/s to that budget in HiFi.
+The +2,350 margin above pays part of
 the clock cost up front. Comparing those two numbers alone cannot
 tell us which bound is better. Neither proves savings over silence.
 The `ClockBalance` rows with a deadline and cutoff show the outstanding
