@@ -315,9 +315,14 @@ local notation "B" => dep.devBlockSize none
 than there are output slots. This difference has a fixed integrable cap. -/
 private def startup (p : U) : ℝ := R * (slow * lateStart dep p + 1)
 
+/-- A different speaker may have the larger count on each route.
+Take each maximum before summing over the room. -/
+def slotCapacity (t : Time) (p : U) : ℕ :=
+  ∑ j, max (speakerSampleCount dep p j t) (blocks dep t * B)
+
 omit [Fintype H] in
-private theorem frame_difference (t : Time) (p : U) :
-    ((source dep t p - slots dep t p : ℕ) : ℝ≥0∞) ≤ ENNReal.ofReal (startup dep p) := by
+private theorem capacity_difference (t : Time) (p : U) :
+    ((slotCapacity dep t p - slots dep t p : ℕ) : ℝ≥0∞) ≤ ENNReal.ofReal (startup dep p) := by
   have hd := dep.rate_pos
   have hB : (0 : ℝ) < B := Nat.cast_pos.mpr (dep.devBlockSize_pos _)
   have hb : (0 < t ∧ (blocks dep t : ℝ) ≤ dep.rate / Real.exp maxClockLogRate / (B : ℝ) * t) ∨
@@ -339,22 +344,29 @@ private theorem frame_difference (t : Time) (p : U) :
       rw [Real.exp_neg]
       simpa only [Nat.cast_mul,div_eq_mul_inv,mul_comm (dep.rate : ℝ)] using hs
     have hl : 0 ≤ lateStart dep p := sum_nonneg fun _ _ => le_max_left ..
-    have hs : 0 ≤ startup dep p := by unfold startup; positivity
     rw [← ENNReal.ofReal_natCast]
     apply ENNReal.ofReal_le_ofReal
-    by_cases hc : slots dep t p ≤ source dep t p
-    · rw [Nat.cast_sub hc,sub_le_iff_le_add,slots,source,Nat.cast_sum,Nat.cast_sum,startup,
-        show ↑R * (slow * lateStart dep p + 1) = ∑ _ : Fin R, (slow * lateStart dep p + 1) from by
-          simp only [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul],← sum_add_distrib]
-      refine sum_le_sum fun j _ => ?_
-      have hK : slow * (t - lateStart dep p) - 1 ≤ (speakerSampleCount dep p j t : ℝ) := by
-        refine le_trans ?_ (speakerSampleCount_bounds dep p j ht).1
-        refine sub_le_sub (mul_le_mul_of_nonneg_left (sub_le_sub le_rfl ?_) (by positivity)) le_rfl
-        exact single_le_sum (f := fun i => max 0 (PathSample.devStartTime (extractDyn p.2)
-          (dep.device i))) (fun _ _ => le_max_left ..) (mem_univ j)
-      linarith only [he,hK]
-    rwa [Nat.sub_eq_zero_of_le (le_of_not_ge hc),Nat.cast_zero]
-  simp [source,hb]
+    have hc : slots dep t p ≤ slotCapacity dep t p := sum_le_sum fun _ _ => le_max_left ..
+    rw [Nat.cast_sub hc,sub_le_iff_le_add,slots,slotCapacity,Nat.cast_sum,Nat.cast_sum,startup,
+      show ↑R * (slow * lateStart dep p + 1) = ∑ _ : Fin R, (slow * lateStart dep p + 1) from by
+        simp only [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul],← sum_add_distrib]
+    refine sum_le_sum fun j _ => ?_
+    have hK : slow * (t - lateStart dep p) - 1 ≤ (speakerSampleCount dep p j t : ℝ) := by
+      refine le_trans ?_ (speakerSampleCount_bounds dep p j ht).1
+      refine sub_le_sub (mul_le_mul_of_nonneg_left (sub_le_sub le_rfl ?_) (by positivity)) le_rfl
+      exact single_le_sum (f := fun i => max 0 (PathSample.devStartTime (extractDyn p.2)
+        (dep.device i))) (fun _ _ => le_max_left ..) (mem_univ j)
+    rw [Nat.cast_max]
+    exact max_le (le_add_of_nonneg_left (by positivity)) (by linarith only [he,hK])
+  simp [slotCapacity,slots,hb]
+
+omit [Fintype H] in
+private theorem capacity_price (t : Time) (p : U) :
+    P * (slotCapacity dep t p : ℝ≥0∞) ≤ P * (slots dep t p : ℝ≥0∞) +
+      P * ENNReal.ofReal (startup dep p) := by
+  refine le_trans ?_ (add_le_add le_rfl (mul_le_mul_right (capacity_difference dep t p) P))
+  rw [← mul_add,← Nat.cast_add]
+  exact mul_le_mul_right (Nat.cast_le.mpr (by omega)) _
 
 omit pop in
 private theorem subtract_le {a b e : ℝ≥0∞} (h : a ≤ b + e) (x : ℝ≥0∞) :
@@ -385,15 +397,16 @@ private theorem shortfall_le (v : costFn) (h t : Time) (p : U) :
   refine le_iInf fun n => iInf_le_of_le n ?_
   have he : P * (source dep t p : ℝ≥0∞) ≤
       P * (slots dep t p : ℝ≥0∞) + P * ENNReal.ofReal (startup dep p) := by
-    refine le_trans ?_ (add_le_add le_rfl (mul_le_mul_right (frame_difference dep t p) P))
-    rw [← mul_add,← Nat.cast_add]
-    exact mul_le_mul_right (Nat.cast_le.mpr (by omega)) _
+    refine le_trans ?_ (capacity_price dep c t p)
+    exact mul_le_mul_right (Nat.cast_le.mpr (sum_le_sum fun _ _ => le_max_right ..)) _
   have ht := (add_le_add he (le_refl (v t p))).trans_eq (add_right_comm ..)
   exact subtract_le (subtract_le (subtract_le ht _) _) _
 
+omit [TimingSupport pop] [DecidableEq H] [Fintype H] in
 include hR in
-private theorem source_rate (v : costFn) (h : Time) :
-    (avg (fromSource v h)) ≤ (avg (fromSlots v h)) := by
+private theorem drop_startup {f g : costFn}
+    (hle : ∀ t p, f t p ≤ g t p + P * ENNReal.ofReal (startup dep p)) :
+    (avg f) ≤ (avg g) := by
   have hi : Integrable (startup dep) unifiedMeasure := by
     have := lateStart_integrable dep
     unfold startup
@@ -406,8 +419,12 @@ private theorem source_rate (v : costFn) (h : Time) :
     rw [lintegral_const_mul' _ _ (unitPrice_ne_top c hR)]
     exact ENNReal.mul_ne_top (unitPrice_ne_top c hR) hi.lintegral_lt_top.ne
   refine Callback.drop_constant he fun t => ?_
-  exact (lintegral_mono (shortfall_le dep la c hk τs cuts v h t)).trans_eq
-    (lintegral_add_right' _ hm)
+  exact (lintegral_mono (hle t)).trans_eq (lintegral_add_right' _ hm)
+
+include hR in
+private theorem source_rate (v : costFn) (h : Time) :
+    (avg (fromSource v h)) ≤ (avg (fromSlots v h)) :=
+  drop_startup dep c hR (shortfall_le dep la c hk τs cuts v h)
 
 include hR in
 /-- Output and source counts need not agree. The excess at startup has
@@ -710,6 +727,18 @@ theorem slot_eq (t : Time) (p : U) :
   rw [silence_by_speaker,unitPrice,slots,Nat.cast_sum,mul_assoc,mul_left_comm M]
   simp only [ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal,
     ENNReal.ofReal_natCast,Finset.mul_sum]
+
+omit [Fintype H] in
+include hR in
+/-- Allow each route the larger of the source and output budgets.
+The expected startup difference vanishes in the long run. -/
+theorem slotCapacity_rate :
+    (longRun fun t => ∫⁻ p, P * (slotCapacity dep t p : ℝ≥0∞) ∂unifiedMeasure) ≤
+      (Z).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c := by
+  refine drop_startup dep c hR (g := fun t p => (W p).accruedCost ((Z).plays (W p) la) c t) ?_
+  intro t p
+  rw [← slot_eq dep la c]
+  exact capacity_price dep c t p
 
 variable (a : ℝ)
 local notation "clockAt" => ProbeBand.clockPrefix dep la c kn a

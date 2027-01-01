@@ -9310,10 +9310,17 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let b := scoreSpeaker 1 line line (floats [0.5,1.5,0.5,1.5]) w
   check (close b.coveredSeconds 1 && b.heardFrames == 1 && a.heardFrames == 3)
     "only first covers count, even across a gap"
-  check (close (RequestBuffer.crossingSlots (1/2 : Float) 3) 2 &&
-      RequestBuffer.shortDemand true 7 8 1 3 1 1 == 0 &&
-      RequestBuffer.shortDemand false 7 8 1 3 1 1 == 6)
-    "a fully paid block covers rounding, a short route still owes its rounding difference"
+  let credit := RequestBuffer.matchedSlots (1/2 : Float)
+  check (close (credit 3 4 7 1 7) 4 && close (credit 9 4 7 1 7) 6 &&
+      close (credit 9 4 7 1 6) 5 && close (credit 9 4 7 1 4) 4)
+    "the stronger count wins only after subtracting the unused quota"
+  -- Six actual commands fill six of seven places. With four forced,
+  -- using the raw six again against demand four would overpay by two.
+  let demand := RequestBuffer.demand 7 1 4 0 0
+  let actual := RequestBuffer.demand 7 1 6 0 0
+  check (demand.toFloat - credit 9 4 7 1 demand == actual.toFloat - 6 &&
+      demand.toFloat - RequestBuffer.crossingSlots (1/2 : Float) 9 < actual.toFloat - 6)
+    "a decrease in demand and a first cover cannot both pay for the same slot"
   check (close b.first[1]! 0.5 && b.skipped == 2) "first interpolated cover and repeated frames"
   let c := scoreSpeaker 1 line line (floats [0,1,-1,-1,4,5]) ⟨2,4,2⟩
   check (c.breaks == 0 && c.muted == 2 && c.skipped == 0) "a mute starting before the scored interval remains a miss"
@@ -11548,6 +11555,9 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
       let mut demand := 0
       let mut funds := 0.0
       let mut heard := 0
+      let mut gainShort := 0.0
+      let mut gainFull := 0.0
+      let mut matched := 0.0
       let mut boundary := 0.0
       let mut unpaid := 0
       let mut checkDemand := 0
@@ -11560,39 +11570,55 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
         let lost := cfg.capBlock * (b.blocks - b.original)
         let idle := a.buffer.selected - a.buffer.stale - a.selectedForced
         let wire := lost.toFloat + cfg.capBlock.toFloat * b.onTimeShare
-        demand := demand + RequestBuffer.shortDemand paid quota cfg.capBlock b.blocks a.forced lost idle
+        let cap := RequestBuffer.afterProbes paid quota b.blocks a.forced lost idle a.buffer.stale
+        let owed := cap + b.blocks * (cfg.capBlock-quota)
+        let source := cfg.capBlock*b.blocks
+        let h := RequestBuffer.crossingSlots p.knobs.speedBound g.heardFrames
+        let count := RequestBuffer.matchedSlots p.knobs.speedBound g.heardFrames a.forced quota b.blocks cap
+        let net := owed.toFloat - count - (if paid then source.toFloat else wire)
+        matched := matched + net
+        unless cap ≤ b.blocks * quota && owed ≤ source && le a.forced.toFloat count do
+          throw (IO.userError "Invalid service demand or matched command count")
+        -- A first crossing during the drain may require commands after
+        -- the window. Only charge the excess that this comparison uses.
+        boundary := boundary + max 0 (count - a.issued.toFloat)
         if paid then
           full := full + 1
           heard := heard + g.heardFrames
-          let credit := RequestBuffer.crossingSlots p.knobs.speedBound g.heardFrames
-          boundary := boundary + max 0 (credit - a.issued.toFloat)
+          gainFull := gainFull + max 0 (-net - h)
         else
           unless !r.coveredRoute do throw (IO.userError "Clipping lost a previously paid route")
+          demand := demand + owed
           funds := funds + (a.forced.toFloat + wire)
+          gainShort := gainShort + (count - a.forced.toFloat)
           unpaid := unpaid + idle + b.blocks * (cfg.capBlock-quota)
         -- Independent check against the commands issued by the controller.
         checkDemand := checkDemand + RequestBuffer.afterProbes paid quota b.blocks a.issued lost
           a.buffer.freshIdle a.buffer.stale + b.blocks * (cfg.capBlock-quota)
         checkFunds := checkFunds + a.issued.toFloat +
           (if paid then (cfg.capBlock*b.blocks).toFloat else wire)
-      let credit := unitCost * RequestBuffer.crossingSlots p.knobs.speedBound heard
+      let previous := unitCost * RequestBuffer.crossingSlots p.knobs.speedBound heard
+      let gain := unitCost * (gainShort + gainFull)
+      let credit := previous + gain
       let service := unitCost * (demand.toFloat - funds)
       let actual := unitCost * (checkDemand.toFloat - checkFunds)
       let edge := unitCost * boundary
       let due := ProbeBand.shortfall service clock credit
       let spare := ProbeBand.shortfall credit 0 (service+clock)
-      let loose := unitCost * unpaid.toFloat + max 0 (clock-credit)
-      unless [clock,credit,due,spare,loose,edge].all (fun x => x.isFinite && 0 ≤ x) &&
+      let loose := unitCost * unpaid.toFloat + max 0 (clock-previous)
+      unless [clock,credit,due,spare,loose,edge,gain].all (fun x => x.isFinite && 0 ≤ x) &&
+          agrees (service-credit) (unitCost*matched) &&
           due*spare == 0 && le due loose && le (actual+credit) (service+edge) &&
           agrees (due+credit) (spare+service+clock) do
         throw (IO.userError "Clipped wire and clock payments do not reconcile")
       IO.println (s!"ClockBalance {label} seed={seed} deadlineMs={fmtF (1000*d) 6} gate={i+1}/{pairs+1} " ++
         s!"full={full} heard={heard} shortNet={fmtF service 6} clock={fmtF clock 6} " ++
         s!"credit={fmtF credit 6} due={fmtF due 6} spare={fmtF spare 6} " ++
-        s!"loose={fmtF loose 6} boundary={fmtF edge 6}")
+        s!"loose={fmtF loose 6} boundary={fmtF edge 6} " ++
+        s!"gainShort={fmtF (unitCost*gainShort) 6} gainFull={fmtF (unitCost*gainFull) 6}")
       let due := ProbeBand.shortfall service reading credit
       let spare := ProbeBand.shortfall credit 0 (service+reading)
-      let loose := unitCost * unpaid.toFloat + max 0 (reading-credit)
+      let loose := unitCost * unpaid.toFloat + max 0 (reading-previous)
       unless [due,spare,loose].all (fun x => x.isFinite && 0 ≤ x) &&
           due*spare == 0 && le due loose && agrees (due+credit) (spare+service+reading) do
         throw (IO.userError "Receiver estimates and service credits do not reconcile")

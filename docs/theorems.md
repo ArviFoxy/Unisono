@@ -7648,15 +7648,32 @@ to zero. Simulated windows use the same first crossings as the
 timing score, including those resolved during the extended drain.
 
 Use the same deadline and cutoff in the wire and probe bounds.
-On a route charged in full, set service demand to zero and credit
-Hⱼ / (1 + u). For each other speaker, let N be the number of blocks,
-B the frames per block and m the whole-slot quota. Let I count
-commands guaranteed by the feedback test, L the frames in late
-originals and A the selected fresh opportunities without a guaranteed
-command. W is the wire charge in frame units, including L. Set
+For each speaker, let N count source blocks, B be frames per block
+and m the whole-slot quota per block. Write W for the wire charge
+in frames, including the L frames in late originals. Let I count the
+commands guaranteed by receiver feedback, J the commands actually
+issued before callback erasure, and U the commands allowed by the
+cache and timing bands when motion constraints are relaxed. These
+sets are nested, so I ≤ J ≤ U.
 
-    demand = min(N m, I + L + A) + N (B − m)
-    credit = I + W.
+For each of these sets X, let A(X) count selected fresh opportunities
+outside X. Call a route fully charged when it exceeds the cutoff
+above. Then W = N B and Z counts selected stale slots. Elsewhere
+Z is zero because the probe bound already handles stale slots.
+With h = Hⱼ / (1 + u), use
+
+    C(X)   = min(N m, X + L + A(X) + Z)
+    g(X)   = N m − C(X)
+    demand = C(I) + N (B − m)
+    credit = W + max(I, h − g(I)).
+
+[`clockRoute_eq`](../lean/Unisono/Bellman/RequestBuffer.lean) adds
+the unused quota g(I) back to both sides. The net service cost in
+slots becomes N B − W − max(I + g(I), h). This takes the stronger
+of the two bounds independently on each route. For example, if
+four commands fill a capped demand of four from a quota of seven,
+six commands inferred from playback cannot earn two more slots of
+credit. Three slots have already been removed from demand.
 
 Choose any positive split a. The fixed sync price is
 c.sync × (1 + a) × ProbeBand.base. The remaining clock charge Q
@@ -7670,12 +7687,49 @@ forms a single pair on the whole room before averaging over draws,
     due   = max(0, net)
     spare = max(0, −net).
 
+The evaluator keeps `shortNet` for the old service cost on routes
+within the cutoff. The `credit` column adds `gainShort` and `gainFull`
+to the former credit from distinct playback on fully charged routes.
+The gains measure the reduction in signed cost (due − spare) in
+units/s. In a finite window, `boundary` prices the excess of
+max(I, h − g(I)) over J wherever positive. Playback during the
+drain can otherwise make an improvement look larger than it is.
+
+**Error from estimating service.** Keep W and the timing charge
+fixed. Replacing the estimate max(I + g(I), h) by J + g(J)
+gives the balance at the actual commands. The excess of the
+estimated signed cost over this balance is at most
+
+    width = P × max(0, Σⱼ (U + g(U) − max(I + g(I), h)))
+          ≤ P × Σⱼ (U − I).
+
+The opposite error is at most P times the sum of the fixed endpoint
+allowances above. [`clockBalance_error` and `clockError_rate`](../lean/Unisono/Bellman/RequestBuffer.lean)
+carry both directions through a change of sign between due and spare.
+The endpoint error has zero long-run rate.
+
+If Kⱼ counts output slots, width also satisfies
+
+    width ≤ P × max(0, Σⱼ max(Kⱼ, N B) − Σⱼ h).
+
+The [capacity bound](../lean/Unisono/Bellman/DeadlineBalance.lean)
+absorbs the integrable startup difference between these counts.
+[`serviceWidth_rate_add_coverage`](../lean/Unisono/Bellman/RequestBuffer.lean)
+then gives the following inequality under the full prior, with no
+assumed success rate for the receiver.
+
+    limsup E[width] / T + liminf E[P × Σⱼ h] / T ≤ cost of silence.
+
+This controls the error from substituting the service estimate in
+the settled part of `betweenLoss`. It leaves actual coverage and
+timing costs to be bounded.
+
 [`clockCost_le`](../lean/Unisono/Bellman/RequestBuffer.lean) also gives a
 simpler upper bound. Only the routes still short of full wire payment
 can incur an exposure charge. The remaining clock term uses all the
 first covers on the fully paid routes together.
 
-    loose = P × Σ_short (A + N (B − m)) + max(0, Q − P × Σ_full Hⱼ / (1 + u)).
+    loose = P × Σ_short (A(I) + N (B − m)) + max(0, Q − P × Σ_full Hⱼ / (1 + u)).
 
 Let U_joint be the limsup of the prior integral of due divided by T,
 and V_joint the corresponding liminf for spare. The integral and
@@ -7752,20 +7806,31 @@ done
 Read `ClockBalance` at `deadlineMs=182.857143 gate=2/7` alongside
 `Playback`. The credit is part of the proof. It never changes the
 playback score. At this setting the 64 draws had zero due and mean
-spare credit of 17,396.39 units/s. The simpler upper bound `loose`
-averaged 161.43 units/s and reached 1,308.64 units/s on seed 29.
+spare credit of 17,428.67 units/s. The stronger count increased
+spare credit on 31 draws. The mean increase across all 64 was 32.28
+units/s. The `boundary` allowance was zero on every draw here.
+The simpler upper bound `loose` averaged 161.43 units/s and reached
+1,308.64 units/s on seed 29.
 Bounding its full-prior rate below the budget would suffice without
 using any spare credit. These finite windows cannot establish that
 inequality. Rare failures and the behavior over long horizons still
 matter.
 
 On seed 16, both routes were charged in full. The 1,151,994 distinct
-speaker-frame pairs earned 47,959.78 units/s.
-The receiver clock charge was 13,957.41 units/s. It exceeded the
-4,854.31 budget at this cutoff on its own, yet the joint calculation
-returned zero due and 34,002.37 spare. On seed 11, neither route was
-charged in full. The 277.14 units/s of spare service covered 1.72 of
-clock cost.
+speaker-frame pairs earned 47,959.78 units/s. The command test added
+39.13 units/s. The receiver clock charge was 13,957.41 units/s.
+It exceeded the 4,854.31 budget at this cutoff on its own, yet the
+joint calculation returned zero due and 34,041.50 spare. On seed 11,
+neither route was charged in full. The 277.14 units/s of spare service
+covered 1.72 of clock cost.
+
+Seed 29 accounted for 55% of the total improvement. Neither route
+was charged in full. In `SourceBalance`, the spare credit at the
+actual commands was 6,659.66 units/s, compared with 5,503.29 from
+feedback alone. Distinct playback added 1,137.53 units/s. This
+reduced the service overcharge from 1,156.38 to 18.84 units/s and
+the width from 1,202.38 to 64.84 units/s. The receiver still had
+1,626 silent output slots on that draw.
 
 On seed 0, 6.70% of the output slots were silent despite zero due.
 The wire estimate had already allowed for losing both streams.
@@ -7914,9 +7979,14 @@ a known precision.
 | Profile | Runs with silence | Silent slots / 9,215,967 | Silent fraction | Extra skips | Mean due/s | Maximum due/s |
 |---|---:|---:|---:|---:|---:|---:|
 | LipSync | 5/8 | 265,890 | 2.885% | 276 | 0 | 0 |
-| Monitor | 8/8 | 311,318 | 3.378% | 12 | 223.96 | 1,189.28 |
+| Monitor | 8/8 | 311,318 | 3.378% | 12 | 202.73 | 1,189.28 |
 | Video | 7/8 | 300,137 | 3.257% | 11 | 0 | 0 |
-| Stage | 8/8 | 348,876 | 3.786% | 22 | 2,458.70 | 6,742.12 |
+| Stage | 8/8 | 348,876 | 3.786% | 22 | 2,428.74 | 6,583.88 |
+
+Taking the stronger count on each route lowered mean due from
+223.96 on Monitor and 2,458.70 on Stage. The finite-window allowance
+was zero on all 32 draws at these settings. The playback scores and
+silent counts were unchanged.
 
 Each profile reuses the same eight worlds. The denominator pools
 both speakers over those worlds. Seed 0 contributes most of the

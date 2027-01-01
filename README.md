@@ -1010,11 +1010,19 @@ observed failures involved [unavailable audio and errors in relative
 timing](docs/theorems.md#playback-opportunities-on-the-warmed-hifi-draws).
 
 There is also a [joint test for clock error and playback](docs/theorems.md#paying-for-clock-error-with-playback-on-the-same-route).
-If the delivery bound already treats every block on a route as lost,
-playing a frame there earns back part of that allowance. Count each
-source frame once, even if playback crosses it again. Pool that credit
-with the other speakers' service costs and the clock cost on the same
-draw. A speaker that stays silent earns no playback credit.
+The proof bounds how many playback commands a speaker issued before
+any late callbacks erased them. It uses two counts. The first follows
+from the audio and timing information available to the receiver. The
+second follows from the number of distinct source frames reached
+during continuous playback and the speed limit. The proof takes the
+stronger count on each route after accounting for unused quota. This
+avoids paying twice for the same frame.
+
+Lean bounds how much this estimate can overstate the service cost.
+Over the full prior, the long-run upper rate of this error plus the
+lower rate of distinct playback credit is at most the cost of silence.
+We still need a lower bound on sustained playback and an upper bound
+on the timing cost to establish savings by this route.
 
 The `joint budget` column at the 160 ms setting is **5,926 cost
 units/s**. It must cover the full receiver clock charge and the remaining
