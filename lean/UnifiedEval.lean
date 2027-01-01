@@ -6688,6 +6688,18 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
       close a.rms.packet (2 * Float.sqrt (volSq * linkSq)) &&
       close a.rms.backoff (2 * Float.sqrt linkSq) && !close a.rms.backoff (2 * Float.sqrt link))
     "probe bounds use the endpoint order for link marks and double the tilt for second moments"
+  -- With unit-rate switches for one second, the window sees 1 + Poisson(1)
+  -- regimes. A packet can use any one of them. The expected sum of the
+  -- squared scales doubles. Squaring their sum would use E[N²] = 5.
+  let switching := {equalScales with hostSwitchRate := ⟨1,0⟩, linkSwitchRate := ⟨1,0⟩}
+  check (letI : WorldPrior Float := switching
+    let a := ProbeGrid.delayWindow pi b 0 6
+    let w := ProbeGrid.delayWindow pi b 1 6
+    let scales (s t : Float) := close (t*t) (2*s*s) && !close (t*t) (5*s*s)
+    scales a.rms.level w.rms.level && scales a.rms.packet w.rms.packet &&
+      scales a.rms.backoff w.rms.backoff && close w.first.level (2*a.first.level) &&
+      w.rms.route^2 ≥ 5*a.rms.route^2)
+    "a selected jitter or retry regime does not accumulate other regimes' delays"
   -- Equal legs can be perfectly correlated. A deterministic delay of
   -- one gives a second-moment price of 1/4 with room for two.
   let constant : ProbeGrid.DelayTerms Float := ⟨0, 1, 0, 0⟩

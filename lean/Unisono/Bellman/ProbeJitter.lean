@@ -34,11 +34,11 @@ local notation "ω" p:max => extractDyn (Prod.snd p)
 
 section Leg
 
-/-- Sum of the retry scales for the link regimes intersecting the window. -/
+/-- Envelope for the retry scale selected from the link regimes in the window. -/
 def retryWindow (i j : H) (a b : Time) (p : HyperSpace H R) : ℝ :=
   let lo := linkRegime (extractHyper p) i j a
   let hi := linkRegime (extractHyper p) i j b
-  ∑ k ∈ range ((hi-lo).toNat + 1), logNorm
+  regimeNorm ((hi-lo).toNat + 1) fun k => logNorm
     (Real.log pop.retrySlot.median + pop.retrySlot.slope * xiPairNet (extractHyper p) i j)
     pop.retrySlot.logSd (p (.linkRegimeParam i j .retrySlot (lo + k)))
 
@@ -56,9 +56,9 @@ private theorem retry_le_window (i j : H) {a b s : Time} (hs : s ∈ Set.Icc a b
   let scale (k : ℤ) := logNorm
     (Real.log pop.retrySlot.median + pop.retrySlot.slope * xiPairNet (θ p) i j)
     pop.retrySlot.logSd (p.1 (.linkRegimeParam i j .retrySlot k))
-  change scale (m s) ≤ ∑ k ∈ range ((m b - m a).toNat + 1), scale (m a + k)
+  change scale (m s) ≤ regimeNorm ((m b - m a).toNat + 1) (fun k => scale (m a + k))
   conv_lhs => rw [← e]
-  exact single_le_sum (f := fun k : ℕ => scale (m a + k)) (fun _ _ => (logNorm_pos ..).le) hk
+  exact le_regimeNorm (f := fun k : ℕ => scale (m a + k)) hk
 
 /-- The packet-scale bound is independent of the exponential draw.
 Evaluate the existing product inequality on the unit draw. -/
@@ -94,7 +94,7 @@ private theorem envelope_nonneg (i j : H) (a b : Time) {x z : ℝ} (hx : 0 ≤ x
   add_nonneg (add_nonneg (mul_nonneg hx (add_nonneg (add_nonneg
     (hostJitScaleWinSup_nonneg ..) (hostJitScaleWinSup_nonneg ..)) (linkJitScaleWinSup_nonneg ..)))
     (dynBaseDelayWinSup_nonneg ..)) (mul_nonneg hz (add_nonneg (linkJitScaleWinSup_nonneg ..)
-      (mul_nonneg (macRetryBackoff_nonneg ..) (sum_nonneg fun _ _ => (logNorm_pos ..).le))))
+      (mul_nonneg (macRetryBackoff_nonneg ..) (Real.sqrt_nonneg _))))
 
 private theorem envelope_covers (dep : Deployment H R) (i j : H) (p : U) {a b s d x z y : ℝ}
     (hx : 0 ≤ x) (hz : 0 ≤ z) (hs : s ∈ Set.Icc a b) (hu : s+d ≤ b)

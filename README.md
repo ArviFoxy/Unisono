@@ -1006,6 +1006,12 @@ base round trip depend on the same network conditions. Lean uses both
 the mean and the second moment of delay on routes inside the cutoff.
 The outbound and return delays can be correlated.
 
+Each packet uses the jitter and retry scales active at the time of the
+event. The [window bound](docs/theorems.md#delay-and-jitter-in-a-probe-window)
+allows any regime in the window to supply each scale. It sums their
+squares to bound the squared delay. Route jumps can accumulate, so
+the proof still accounts for the square of their sum.
+
 The sender can use an older clock observation only if no newer
 observation has displaced it. That absence tells us where more probes
 failed. [Lean uses those failures](docs/theorems.md#which-clock-history-can-still-matter)
@@ -1014,18 +1020,18 @@ probes. [Counting that overlap](docs/theorems.md#overlapping-probe-intervals)
 reduces the price of a missing clock update even when the tests visit
 the packets out of order. The controller and all five weights are unchanged.
 
-At a 160 ms probe deadline, a 2.571 ms cutoff and two proof retries,
-the HiFi calculation uses 54 of 81 queue slots and keeps 22 distinct
-trials per test. Accounting for overlap raises the Float lower estimate
-from **13,488 to 13,953 fresh cached slots/s**. These slots have audio
-and a fresh clock. The receiver still needs a feasible playback
-position to use them.
+At a 160 ms probe deadline, a 3.333 ms cutoff and two proof retries,
+the default HiFi calculation uses 54 of 81 queue slots and keeps 22
+distinct trials per test. Accounting for which scales a packet can
+use raises the Float lower estimate from **12,735 to 14,496 fresh
+cached slots/s**. These slots have audio and a fresh clock. The
+receiver still needs a feasible playback position to use them.
 
 The **intermediate margin** against silence at that setting rises
-from **+997 to +1,462 cost units/s**. The margin includes source
-credit and scheduled synchronization. On the 13-pair proof grid, 62
-of 1,050 settings have a positive margin, up from 19. On the default
-grid the best margin rises from −941 to −141. All 280 remain negative.
+from **−418 to +1,343 cost units/s**. The margin includes source
+credit and scheduled synchronization. On the default six-pair
+HiFi grid, 11 of 280 proof settings have a positive margin, up
+from zero. These are different ways of bounding the same receiver.
 
 **Savings over silence are still unproved.** The cost of unused
 service and excess clock error must fit within the margin plus spare
@@ -1049,9 +1055,9 @@ lower rate of distinct playback credit is at most the cost of silence.
 We still need a lower bound on sustained playback and an upper bound
 on the timing cost to establish savings by this route.
 
-The `joint budget` column at the 160 ms setting is **5,926 cost
+The `joint budget` column at the 160 ms setting is **6,469 cost
 units/s**. It must cover the full receiver clock charge and the remaining
-service cost, after credit. The +1,462 margin above pays part of
+service cost, after credit. The +1,343 margin above pays part of
 the clock cost up front. Comparing those two numbers alone cannot
 tell us which bound is better. Neither proves savings over silence.
 The `ClockBalance` rows with a deadline and cutoff show the outstanding

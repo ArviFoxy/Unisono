@@ -74,7 +74,7 @@ theorem net_meas (i : H) :
 private theorem hostWin_meas (i : H) (k v : HostDraw) {q : Ω → Θ} {a b : Ω → Time}
     (hq : Measurable q) (ha : Measurable a) (hb : Measurable b) :
     Measurable fun t => hostJitScaleWinSup i k v (a t) (b t) (q t) := by
-  refine measurable_interval_sum (hostIndex_meas i hq ha) (hostIndex_meas i hq hb)
+  refine measurable_regimeNorm (hostIndex_meas i hq ha) (hostIndex_meas i hq hb)
     (f := fun t m => logNorm (Real.log pop.hostJitter.median + pop.hostJitter.slope *
       xiNet (extractHyper (q t)) i) pop.hostJitter.logSd ((q t) (.hostRegimeParam i k m)) *
        Real.exp (sigmoid (pop.volatilityCenter + pop.volatilityWidth * (q t) (.hostRegimeParam i v m)))) ?_
@@ -86,7 +86,7 @@ private theorem hostWin_meas (i : H) (k v : HostDraw) {q : Ω → Θ} {a b : Ω 
 private theorem linkWin_meas (i j : H) (l : Unisono.Spec.Exposure ℝ) (k v : LinkDraw)
     {q : Ω → Θ} {a b : Ω → Time} (hq : Measurable q) (ha : Measurable a) (hb : Measurable b) :
     Measurable fun t => linkJitScaleWinSup l i j k v (a t) (b t) (q t) := by
-  refine measurable_interval_sum (linkIndex_meas i j hq ha) (linkIndex_meas i j hq hb)
+  refine measurable_regimeNorm (linkIndex_meas i j hq ha) (linkIndex_meas i j hq hb)
     (f := fun t m => logNorm (Real.log l.median + l.slope *
       xiPairNet (extractHyper (q t)) i j) l.logSd ((q t) (.linkRegimeParam i j k m)) *
        Real.exp (sigmoid (pop.volatilityCenter + pop.volatilityWidth * (q t) (.linkRegimeParam i j v m)))) ?_
@@ -99,7 +99,7 @@ private theorem linkWin_meas (i j : H) (l : Unisono.Spec.Exposure ℝ) (k v : Li
 private theorem slot_meas (i j : H) {q : Ω → Θ} {a b : Ω → Time} (hq : Measurable q)
     (ha : Measurable a) (hb : Measurable b) :
     Measurable fun t => retryWindow i j (a t) (b t) (q t) := by
-  refine measurable_interval_sum (linkIndex_meas i j hq ha) (linkIndex_meas i j hq hb)
+  refine measurable_regimeNorm (linkIndex_meas i j hq ha) (linkIndex_meas i j hq hb)
     (f := fun t m => logNorm (Real.log pop.retrySlot.median + pop.retrySlot.slope *
       xiPairNet (extractHyper (q t)) i j) pop.retrySlot.logSd ((q t) (.linkRegimeParam i j .retrySlot m))) ?_
   intro m
@@ -252,15 +252,15 @@ private theorem mean_eq (B w x z r : ℝ) (pairs : ℕ) :
   ring
 
 private def hostSq (B w : ℝ) (pairs : ℕ) :=
-  fpJitScaleSq pop.hostJitter (fpHostSwFactor2 w)
+  fpJitScaleSq pop.hostJitter (fpHostSwFactor1 w)
     (Transit.gatedMoment Real.pi (2 * pop.hostJitter.slope) B pairs false)
 
 private def linkSq (noise : Unisono.Spec.Exposure ℝ) (B w : ℝ) (pairs : ℕ) :=
-  fpJitScaleSq noise (fpLinkSwFactor2 w)
+  fpJitScaleSq noise (fpLinkSwFactor1 w)
     (Transit.gatedMoment Real.pi (2 * noise.slope) B pairs true)
 
 private def retrySq (B w : ℝ) (pairs : ℕ) :=
-  pop.retrySlot.median ^ 2 * Real.exp ((2 * pop.retrySlot.logSd) ^ 2 / 2) * fpLinkSwFactor2 w *
+  pop.retrySlot.median ^ 2 * Real.exp ((2 * pop.retrySlot.logSd) ^ 2 / 2) * fpLinkSwFactor1 w *
     Transit.gatedMoment Real.pi (2 * pop.retrySlot.slope) B pairs true
 
 private def legRms (B w x z r : ℝ) (pairs : ℕ) :=
@@ -351,11 +351,30 @@ private theorem envelope_moments (hij : i ≠ j) {a b : Time} (hab : a ≤ b) (B
   have hslot : WindowBound (gate i j B) (fun p : U => retryWindow i j a b p.1)
       (retryMean B (b-a) pairs) (Real.sqrt (retrySq B (b-a) pairs)) := by
     refine WindowBound.gated (f := retryWindow i j a b)
-      (slot_meas i j measurable_id measurable_const measurable_const) ?_
-      (unified_linkRegimeLogNormSum_trunc_moments_le hij hs pop.retrySlot.slope
-        pop.retrySlot.logSd .retrySlot hab B link)
-    exact mul_nonneg (mul_nonneg (mul_nonneg hs.le (Real.exp_pos _).le)
-      (fpLinkSwFactor1_nonneg hw)) (link.nonneg pop.retrySlot.slope)
+      (slot_meas i j measurable_id measurable_const measurable_const) ?_ ⟨?_, ?_⟩
+    · exact mul_nonneg (mul_nonneg (mul_nonneg hs.le (Real.exp_pos _).le)
+        (fpLinkSwFactor1_nonneg hw)) (link.nonneg pop.retrySlot.slope)
+    · refine le_trans (lintegral_mono ?_)
+        (unified_linkRegimeLogNormSum_trunc_moments_le hij hs pop.retrySlot.slope
+          pop.retrySlot.logSd .retrySlot hab B link).1
+      intro t
+      refine Set.indicator_le_indicator (ENNReal.ofReal_le_ofReal ?_)
+      unfold retryWindow
+      exact regimeNorm_le_sum fun _ => (logNorm_pos ..).le
+    · -- Squaring the selected envelope sums lognormals with doubled tilts.
+      refine le_trans (lintegral_mono ?_)
+        (unified_linkRegimeLogNormSum_trunc_moments_le hij (pow_pos hs 2)
+          (2 * pop.retrySlot.slope) (2 * pop.retrySlot.logSd) .retrySlot hab B link).1
+      intro t
+      refine Set.indicator_le_indicator (ENNReal.ofReal_le_ofReal ?_)
+      unfold retryWindow
+      rw [regimeNorm_sq]
+      refine le_of_eq (Finset.sum_congr rfl fun k _ => ?_)
+      unfold logNorm
+      rw [← Real.exp_natCast_mul, Real.log_pow]
+      congr 1
+      push_cast
+      ring
   have hd : WindowBound (gate i j B) (dynBaseDelayWinSup (R := R) i j a b)
       (fpDynBaseWinTruncL1 B (b-a)) (Real.sqrt (fpDynBaseWinTruncSq B (b-a))) := by
     have h := unified_dynBaseDelayWinSup_trunc_moments_le (R := R) hij hab B

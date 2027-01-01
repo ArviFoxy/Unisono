@@ -1036,9 +1036,12 @@ uses `directionWander` with the variance of the network score
 `sharedNetwork² + privateNetwork²` and the extra route loading
 `routeDirection`. The jitter terms use separate laws for the host,
 the directed link and each packet. They include the volatility factor
-above and the switch counts of the corresponding host or link. These
-estimates cover deterministic windows. Applying them to a window chosen
-by the controller also requires accounting for selection.
+above. For jitter and retry scales both moment bounds use the mean
+number of regimes, including the initial one. The [shared probe
+budget](#shared-budget-for-a-clock-probe-and-its-reply) shows why
+the square of the regime norm suffices. The bound permits a packet
+time selected inside a deterministic window. Applying it to a window
+chosen by the controller also requires accounting for that selection.
 
 ### Startup and the silence comparison
 
@@ -4433,13 +4436,15 @@ savings still requires quantitative control of actual playback.
 For the 48 kHz HiFi replay prior, the native Lean evaluator with
 `--proof-prior --limits-only` chooses a shift of 337,896 frames and
 a deadline of 91.429 ms. The Float estimate of the RMS clock allowance
-falls from 102.543 to 99.713 ms. The synchronization charge falls from
-659,341.33 to 626,663.79 cost units/s, bringing the total upper bound
-from 659,906.68 to 627,229.15. The device floor is 0.276 and the lower
+falls from 102.543 to 99.051 ms. The synchronization charge falls from
+659,341.33 to 619,280.28 cost units/s, bringing the total upper bound
+from 659,906.68 to 619,845.63. The device floor is 0.276 and the lower
 bound on silence is 47,976.01 in the same units. R and J contribute
-0.8411 and 0.0549 to the formula. These are upper bounds on exposure,
-not observed failure frequencies. The total also falls by 1,462.55
-for Live and Smooth, 1,458.80 for LipSync and 182.83 for Monitor.
+0.8411 and 0.0396 to the formula. The [regime calculation](#delay-and-jitter-in-a-probe-window)
+alone reduces J from 0.0549 and the upper bound from 627,229.15.
+These are upper bounds on exposure. The total reduction relative to
+the unshifted bound is 2,737.52 for Live and Smooth, 2,732.36 for
+LipSync and 1,256.82 for Monitor.
 The previous bound remains in use for Unit, Video and Stage.
 
 ### Counting service from request inputs
@@ -7608,10 +7613,27 @@ gives upper bounds M₁ on the mean and M₂ on the root mean square of
 the combined delay envelope, set to zero outside the base round-trip cutoff.
 S, D, P and B cover the continuous jitter scales, propagation, packet
 scale and retry slot duration. Each subscript denotes the norm used
-for those components. For the second moment the calculation doubles
-the Gaussian tilts, uses the second moments of the regime counts and
-takes square roots before adding the bounds. Minkowski's inequality
-allows arbitrary dependence, including perfectly correlated delays.
+for those components. The calculation doubles the Gaussian tilts for
+the second moments and takes square roots before adding the bounds.
+Minkowski's inequality allows arbitrary dependence, including perfectly
+correlated delays.
+
+The transmitter, receiver, link, packet and retry terms each use a
+single scale at the time of the event. If a window intersects L regimes
+with nonnegative scales sᵢ, the [regime norm](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncDelay.lean)
+satisfies
+
+    sⱼ ≤ √(∑ᵢ sᵢ²) ≤ ∑ᵢ sᵢ    for every j in the window.
+
+This holds even if the event time depends on earlier delays. The
+right inequality preserves the first-moment bound. Squaring the middle
+term gives a sum of squares with no cross terms. After integrating the
+independent regime draws, only the mean of L multiplies the gated
+second moment of one scale. The RTT cutoff and network score remain
+inside the same integral. The retry calculation uses the first moment
+of a lognormal with squared median and doubled slope and log deviation.
+The propagation bound D still uses the second moment of the regime
+count because it sums contributions along the route.
 
 Applying Markov's inequality to the sum and to its square bounds the
 same event twice. Each speaker takes the smaller charge before the
@@ -7675,48 +7697,50 @@ adds 13,207.70 slots/s. This leaves **6,736.21 more slots/s** in the
 inequality with the other terms fixed.
 
 At this cutoff the remaining time r is 127.009 ms. The bounds on
-the mean and RMS are 9.800 ms and 25.552 ms, giving a crossover at
-66.626 ms. Including 0.003484 for large marks, the `linear` charge is
-0.080642 and the `quadratic` charge is 0.043960. With the original
-queue calculation, taking the smaller charge raised the lower bound
-from 7,925.87 to 9,687.49 fresh cached slots/s. Shortening the queue
-history raises it to 11,042.50. Counting the overlap of the shifted
-tests raises it to 12,299.97 at the same one-retry setting. Playing
-still requires a feasible position.
+the mean and RMS are 9.800 ms and 21.253 ms, giving a crossover at
+46.094 ms. Including 0.003484 for large marks, the `linear` charge is
+0.080642 and the `quadratic` charge is 0.031486. Using the regime norm
+in place of the sum reduces the latter from 0.043960 and increases
+the lower bound from 12,299.97 to 12,898.99 fresh cached slots/s.
+Playing still requires a feasible position.
 
-Both calculations below charge the same [shorter history](#which-clock-history-can-still-matter)
-and use the same [clock estimates](#clock-correction-on-played-frames).
-The change is how they combine the shifted tests. Earlier calculations
-added their individual failure bounds. The new one accounts for their
-overlap. Each row compares the same controller, weights and probe settings.
+Both calculations below use the same [shorter history](#which-clock-history-can-still-matter),
+[overlapping tests](#overlapping-probe-intervals) and
+[clock estimates](#clock-correction-on-played-frames). Each row
+holds the controller, weights and probe settings fixed while changing
+the jitter and retry calculation from the sum to the regime norm.
 
 | HiFi proof grid | d in ms | g in ms | Proof retries | Trials | Fresh slots/s before → after | Margin/s before → after |
 |---|---:|---:|---:|---:|---:|---:|
-| 6 pairs | 182.857 | 3.333 | 2 | 20 | 12,211.60 → 12,881.55 | −940.97 → −271.03 |
-| 6 pairs | 148.571 | 3.333 | 1 | 23 | 10,936.82 → 13,011.09 | −2,215.76 → −141.48 |
-| 13 pairs | 160.000 | 2.571 | 2 | 22 | 13,488.06 → 13,953.04 | +996.88 → +1,461.86 |
-| 20 pairs | 160.000 | 2.338 | 2 | 22 | 13,002.74 → 13,441.95 | +725.37 → +1,164.57 |
+| 6 pairs | 148.571 | 3.333 | 1 | 23 | 13,011.09 → 14,490.40 | −141.48 → +1,337.82 |
+| 6 pairs | 160.000 | 3.333 | 2 | 22 | 12,734.89 → 14,495.78 | −417.69 → +1,343.20 |
+| 6 pairs | 182.857 | 3.333 | 2 | 20 | 12,881.55 → 14,240.10 | −271.03 → +1,087.52 |
+| 13 pairs | 160.000 | 2.571 | 2 | 22 | 13,953.04 → 14,959.86 | +1,461.86 → +2,468.68 |
 
-At the six decimal places printed by the evaluator, the default HiFi
-grid shows 223 smaller queue charges and 231 larger margins. The
-difference comes from multiplying the unrounded charge by the sample
-rate. No margin worsens, but all 280 remain negative. The best setting
-moves from the first row to the second. The number of positive margins
-rises from 19 to 62 of 1,050 on the 13-pair grid and from 25 to 70
-of 2,310 on the 20-pair grid.
-The grids sample different cutoffs, so increasing the resolution
-need not improve the best margin. At the best 13-pair row, savings
-still require
+At the six decimal places printed by the evaluator, 154 of 280
+default HiFi margins improve. Eleven are positive, up from zero.
+The largest margin moves from the first row to the second. Across
+all eight profiles 1,950 of 2,240 margins improve and the rest are
+unchanged. The first moment can still give the cheaper charge, and
+both charges can saturate at one.
 
-    U_full + C_best(Z, Z_g) − C_best(0, 0) < V_full + 1,461.86
+With 13 pairs, 114 of 1,050 HiFi margins are positive, up from 62.
+The largest margin is 2,537.75 at 148.571 ms, gate 3/14 and two proof
+retries. This grid changes the tested cutoffs as well as the integration
+resolution. The separate upper bound on total cost still exceeds
+silence at 616,890.28 units/s.
+
+At the best six-pair HiFi setting, savings still require
+
+    U_full + C_best(Z, Z_g) − C_best(0, 0) < V_full + 1,343.20
 
 in cost units per second, subject to the rounding of the displayed
 estimate. The left-hand side has no proved bound of that size. A
 positive margin gives a budget for the remaining costs.
 
-At this 13-pair row the guarded clock estimate gives the smaller
-intercept C₀ = 12,156.10 units/s. Its `guard mixed` output gives
-Y² = 49.728 ms², K = K_guard(0) = 72.941 ms² and h = 3.42250.
+At this setting the guarded clock estimate gives the smaller
+intercept C₀ = 12,817.49 units/s. Its `guard mixed` output gives
+Y² = 49.728 ms², K = K_guard(0) = 80.266 ms² and h = 3.23585.
 For b = margin + V_full − U_full > 0, solving
 C_guard(Z_g) = c.sync × (Y + √(K + h Z_g))² < C₀ + b gives a
 sufficient target for the remaining clock term,
@@ -7724,8 +7748,8 @@ sufficient target for the remaining clock term,
     Z_g < ((√(1 + b/C₀) × (Y + √K) − Y)² − K) / h.
 
 If unused service and spare delivery credit balance, the threshold
-is about 4.789 ms². Spending half the margin on net unused service
-lowers it to 2.368 ms². These are targets for a full-prior bound
+is about 4.737 ms². Spending half the margin on net unused service
+lowers it to 2.346 ms². These are targets for a full-prior bound
 on excess clock energy. They do not measure audible desynchronization.
 
 Run `unified-eval --proof-prior --profile HiFi --limits-only` and
@@ -7855,25 +7879,25 @@ use the same payment for the settled part of `betweenLoss`. The
 comparison to any admissible policy still includes unsettled decisions.
 
 The HiFi Float calculation chooses a = block duration / √ProbeBand.base.
-At 160 ms, 2.571 ms and two proof retries on the 13-pair grid, it
+At 160 ms, 3.333 ms and two proof retries on the six-pair grid, it
 charges **7,692.15** fixed sync units/s and **151.53** units/s for
-each ms² of receiver energy per second. The budget of **5,925.80**
-would cover 39.11 ms² per second if service and credit canceled.
+each ms² of receiver energy per second. The budget of **6,468.55**
+would cover 42.69 ms² per second if service and credit canceled.
 This energy measures the interval used by the proof. The actual
 squared synchronization error can be much smaller.
 
 | Profile | Positive budgets on 280 settings | Largest joint budget per second |
 |---|---:|---:|
-| Unit | 124 | 12,579.02 |
-| HiFi | 50 | 4,983.86 |
-| Live | 41 | 4,017.38 |
-| LipSync | 0 | −232,326.34 |
-| Monitor | 0 | −64,755.25 |
-| Video | 0 | −42,320,478.75 |
-| Smooth | 41 | 4,009.23 |
-| Stage | 0 | −94,918.83 |
+| Unit | 144 | 13,660.32 |
+| HiFi | 68 | 6,468.55 |
+| Live | 55 | 5,098.68 |
+| LipSync | 0 | −231,245.03 |
+| Monitor | 0 | −63,396.70 |
+| Video | 0 | −42,318,994.06 |
+| Smooth | 55 | 5,090.53 |
+| Stage | 0 | −93,434.14 |
 
-On the 13-pair HiFi grid 201 of 1,050 budgets are positive. The 62
+On the six-pair HiFi grid 68 of 280 budgets are positive. The 11
 positive scheduled margins above use a different residual. Neither
 count estimates the fraction of draws with successful playback.
 A negative budget means the proof would need additional credit or
@@ -7885,15 +7909,16 @@ would still run out of room if the probe and synchronization charges were zero.
 The 48 kHz silence reference is 48,000 units/s. One term in
 [`timingCharges`](../lean/Unisono/Bellman/Kernel.lean) already
 exceeds it. The right column shows the corresponding term on one
-12-second cold start with seed 0. The simulation has no bearing
+12-second cold start with seed 0, `--history 0` and three seconds
+of drain. The simulation has no bearing
 on the validity of the long-run bound.
 
 | Profile | Term | Allowance per second | Replay per second |
 |---|---|---:|---:|
-| LipSync | Target tracking | 241,352.29 | 364.28 |
-| Video | Target tracking | 42,294,919.48 | 4,352.57 |
-| Monitor | Latency | 58,884.90 | 4,307.91 |
-| Stage | Latency | 86,353.76 | 15,705.99 |
+| LipSync | Target tracking | 241,352.29 | 364.52 |
+| Video | Target tracking | 42,294,919.48 | 4,364.68 |
+| Monitor | Latency | 58,884.90 | 4,309.70 |
+| Stage | Latency | 86,353.76 | 15,713.06 |
 
 These are coarse finiteness bounds. Tracking uses the extremes
 of the allowed delay interval. Latency uses the smaller of the
@@ -8056,14 +8081,14 @@ no effect on packets sent or playback decisions.
 
 | Profile | Deadline in ms | Proof retries | Positive budgets | Largest reading budget |
 |---|---:|---:|---:|---:|
-| Unit | 205.71 | 2 | 124 | 12,599.90 |
-| HiFi | 148.57 | 1 | 97 | 10,648.72 |
-| Live | 205.71 | 2 | 121 | 12,095.12 |
-| LipSync | 205.71 | 2 | 121 | 12,089.76 |
-| Monitor | 182.86 | 2 | 126 | 12,260.21 |
-| Video | 148.57 | 1 | 103 | 9,697.41 |
-| Smooth | 205.71 | 2 | 121 | 12,086.97 |
-| Stage | 148.57 | 1 | 121 | 11,436.40 |
+| Unit | 205.71 | 2 | 144 | 13,681.20 |
+| HiFi | 160.00 | 2 | 104 | 12,133.40 |
+| Live | 205.71 | 2 | 140 | 13,176.42 |
+| LipSync | 205.71 | 2 | 140 | 13,171.06 |
+| Monitor | 182.86 | 2 | 150 | 13,618.76 |
+| Video | 160.00 | 2 | 124 | 11,182.10 |
+| Smooth | 205.71 | 2 | 140 | 13,168.27 |
+| Stage | 160.00 | 2 | 135 | 12,921.09 |
 
 The new budget leaves the latency and tracking terms in the residual.
 To compare the tests, include the matching unpaid cost and spare credit
@@ -8710,10 +8735,11 @@ missed probe and unused service rates remain open.
 
 For seeds 0 through 63, run `unified-eval --proof-prior --profile HiFi
 --warm 40 --history 0 --seconds 12 --drain 3 --windows --trace-levels
---runs 1 --seed N`. The mean receiver cap fell from 1.214147 ms²
-(`pairedMs2`) to 0.229433 ms² (`guardedMs2`). Nine runs had a positive
-cap before pooling. Only seeds 3 and 16 retained one, at 0.054522 and
-14.629172 ms² respectively. These are two estimates on the same
+--runs 1 --seed N`. Across the [64 warmed draws](#playback-opportunities-on-the-warmed-hifi-draws)
+the mean receiver cap fell from 1.454795 ms² (`pairedMs2`) to
+0.356346 ms² (`guardedMs2`). Ten runs had a positive cap before
+pooling. Only seeds 3 and 16 retained one, at 0.775928 and
+22.030199 ms² respectively. These are two estimates on the same
 playback. A zero cap means the allowance covered the clock term on
 that window. It says nothing about the absence of audible errors.
 

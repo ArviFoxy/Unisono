@@ -3520,9 +3520,10 @@ def exposureMean (a : Unisono.Spec.Exposure K) : K :=
   let v := sAdd (square a.logSd) (sMul (square a.slope) networkVariance)
   sMul a.median (sExp (sDiv v (sAdd s1 s1)))
 
-/-- For RMS, double the Gaussian tilts and use second moments of the
-regime counts. Take roots before adding the scales. This allows all
-components, including the two directions, to be dependent. -/
+/-- A send uses one regime per scale. For the squared jitter and
+retry envelopes, sum squared scales over the window with doubled
+Gaussian tilts. Only the first moment of the regime count enters.
+The route bound still uses the second moment for accumulated jumps. -/
 def delayTerms (pi gate width : K) (pairs : Nat) (second : Bool) : DelayTerms K :=
   let two := sAdd s1 s1
   let tilt := fun x => if second then sMul two x else x
@@ -3531,17 +3532,18 @@ def delayTerms (pi gate width : K) (pairs : Nat) (second : Bool) : DelayTerms K 
   let count := fun law =>
     let n := regimeCountMoments law width
     if second then n.2 else n.1
-  let link := count prior.linkSwitchRate
-  let host := count prior.hostSwitchRate
+  let link := (regimeCountMoments prior.linkSwitchRate width).1
+  let host := (regimeCountMoments prior.hostSwitchRate width).1
+  let routeCount := count prior.linkSwitchRate
   let base := fun (a : Unisono.Spec.Exposure K) =>
     sMul (power a.median) (sExp (sDiv (square (tilt a.logSd)) two))
   let net := fun (a : Unisono.Spec.Exposure K) => admittedNetExpUpper pi (tilt a.slope) gate
-  let amp := fun a => sMul (sMul (base a) link) (sMul two (net a))
+  let amp := fun a => sMul (sMul (base a) routeCount) (sMul two (net a))
   let d := prior.directionWander
   let dir := sMul (sMul (sMul (power d.median) (sExp
     (sAdd (sAdd (sDiv (square (tilt d.logSd)) two)
       (sDiv (square (tilt (sMul d.slope prior.routeDirection))) two))
-      (sDiv (sMul (square (tilt d.slope)) networkVariance) two)))) link) two
+      (sDiv (sMul (square (tilt d.slope)) networkVariance) two)))) routeCount) two
   let jumps := tilt (count prior.routeRate)
   let path := sAdd (sAdd (amp prior.pairWander) dir) (sMul (amp prior.routeJump) jumps)
   let route := if second then AlgScalar.sqrt (sMul (sAdd two s1) path) else path
