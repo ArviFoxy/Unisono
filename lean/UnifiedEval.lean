@@ -910,6 +910,8 @@ structure Measured where
   requestReading : Float
   -- Timing above the value of first covers and the unused value, split per frame.
   crossingBalance : Float × Float
+  -- Per-frame timing left after reserving each share of playback for savings.
+  timingTails : Array Float
   -- Pair error relative to the local forecasts, signed interaction and resulting spread.
   requestParts : Float × Float × Float
   adjustedError : Float
@@ -970,9 +972,13 @@ private def jointReadingPrice (c : EvalWeights Float) (a b goal spread delay tra
       cost := cost + price.worst goal ranges[i]! ranges[j]!
   return min separate (duration * cost)
 
+private def retainedShare (pairs i : Nat) : Float :=
+  i.toFloat / (pairs+1).toFloat
+
 def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     (w : Window) (offsets : Array Float) (budget : Option GuardBudget := none)
-    (price : Option (EvalWeights Float × Float × Float × Float) := none) : Measured := Id.run do
+    (price : Option (EvalWeights Float × Float × Float × Float) := none)
+    (pairs : Nat := 0) : Measured := Id.run do
   let mut propagation := 0.0
   let mut residual := 0.0
   let mut sync := 0.0
@@ -994,6 +1000,8 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   let mut requestReading := 0.0
   let mut overrun := 0.0
   let mut saved := 0.0
+  let fractions := (Array.range (pairs+2)).map fun i => 1 - retainedShare pairs i
+  let mut tails := Array.replicate fractions.size 0.0
   let mut requestError := 0.0
   let mut requestCross := 0.0
   let mut requestSpread := 0.0
@@ -1077,6 +1085,9 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
           RequestBuffer.crossingSlots speedBound heard
         overrun := overrun + max 0 (charge - credit)
         saved := saved + max 0 (credit - charge)
+        for i in [:fractions.size] do
+          let unpaid := max 0 (charge - fractions[i]! * credit)
+          tails := tails.modify i (· + unpaid)
     if speakers.size > 1 then
       let mut count := 0
       let mut first := 0.0
@@ -1123,6 +1134,7 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     avg (·.coveredSeconds), pairSeconds, maxSeparation,
     (spread/denom, delay/denom, tracking/denom), sharedSpread/denom,
     refinedSpread/denom, jointReading/dt, requestReading/dt, (overrun/dt,saved/dt),
+    tails.map (· / dt),
     (requestError/denom/speakers.size.toFloat,requestCross/denom/speakers.size.toFloat,
       requestSpread/denom/speakers.size.toFloat), adjustedError/denom/speakers.size.toFloat,
     (matchedSync/denom, matchedLatency/denom, matchedTracking/denom),
@@ -6091,7 +6103,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let (a,b,_) := readingSplit cfg params
     some (params.weights,a,b,params.knobs.speedBound)
   else none
-  let result := scoreTrace world.cap.line world.target scores w offsets budget price
+  let result := scoreTrace world.cap.line world.target scores w offsets budget price pairs
   let (spread, delay, tracking) := result.readout
   if timingAudit then
     let (s,l,t) := result.matched
@@ -9723,9 +9735,12 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
   -- Each interval is [0,2]. The four joint prices are 8,10,10,4.
   -- Separately taking the three maxima would give 4 + 4 + 8.
   let jointWeights : EvalWeights Float := ⟨2,2,1,0,1⟩
+  -- Make the first frame's request exact. Only the second spends credit.
+  let precise := {one with requestUncertainty := floats [0,0]}
   let coverTest (tracking : Float) := scoreTrace line
-    (.path fun t => if t < 1 then 3 else 20) #[one,default] w #[0,0]
+    (.path fun t => if t < 1 then 3 else 20) #[precise,default] w #[0,0]
     (price := some ({jointWeights with latency := 0, tracking, missed := 3},1,1,0.5))
+    (pairs := 1)
   let solo := coverTest 0
   let mixedCost := coverTest 1
   check (one.heardFrames == 2 && solo.crossingBalance.1 == 0 &&
@@ -9733,6 +9748,11 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
       close (mixedCost.requestReading + mixedCost.crossingBalance.2)
         (solo.crossingBalance.2 + mixedCost.crossingBalance.1))
     "count a repeated crossing once, share credit across all speakers and scale only timing by duration"
+  check (solo.timingTails == #[0,0,0] &&
+      close mixedCost.timingTails[0]! mixedCost.crossingBalance.1 &&
+      close mixedCost.timingTails[1]! (mixedCost.crossingBalance.1 + 1/16) &&
+      close mixedCost.timingTails[2]! mixedCost.requestReading)
+    "a reserve reduces the timing allowance only on frames that use it"
   let price := Readout.pairPrice jointWeights 1 1 2
   let range := some (Readout.delayRange (1,1) (2,2))
   let inputs := #[some (1.0,1.0),some (1.0,1.0)]
@@ -11240,6 +11260,7 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
     refinedSpread := new.refinedSpread, jointReading := new.jointReading, adjustedError := new.adjustedError
     requestReading := new.requestReading, requestParts := new.requestParts
     crossingBalance := new.crossingBalance
+    timingTails := new.timingTails
     matched := new.matched, errorSq := new.errorSq, estimateSpreadSq := new.estimateSpreadSq,
     pairParts := new.pairParts, sharedClock := new.sharedClock, guardedClock := new.guardedClock}
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
@@ -12739,6 +12760,35 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
   IO.println (s!"CrossingBalance {label} seed={seed} value={fmtF value 9} " ++
     s!"excess={fmtF excess 9} saved={fmtF saved 9} fixed={fmtF threshold 9} " ++
     s!"margin={fmtF (saved-excess-threshold) 9} (window with long-run allowances)")
+  let mut opportunities := 0
+  let mut unconfirmed := 0
+  let mut unused := 0
+  for g in t.gaps do
+    let audit := g.checked.service
+    let buf := audit.buffer
+    let eligible := buf.selected - buf.stale
+    unless buf.stale ≤ buf.selected && audit.selectedForced + buf.freshIdle ≤ eligible &&
+        eligible - buf.freshIdle ≤ g.slots - g.muted do
+      throw (IO.userError "Fresh eligible slots exceed actual playback plus unused opportunities")
+    opportunities := opportunities + eligible
+    unconfirmed := unconfirmed + (eligible - audit.selectedForced)
+    unused := unused + buf.freshIdle
+  let tails := t.result.timingTails
+  unless tails.size == pairs+2 && agrees tails[0]! excess && agrees tails[pairs+1]! request do
+    throw (IO.userError "Timing reserves disagree with first covers or request charges")
+  for i in [:tails.size] do
+    let share := retainedShare pairs i
+    let tail := tails[i]!
+    let debit := tail + share * unitCost * unconfirmed.toFloat
+    let actual := tail + share * unitCost * unused.toFloat
+    let credit := share * unitCost * opportunities.toFloat
+    unless debit.isFinite && le actual debit && le tails[i-1]! tail &&
+        le tail (tails[i-1]! + value / (pairs+1).toFloat) && le tail request do
+      throw (IO.userError "Invalid timing remainder at reserved playback share")
+    IO.println (s!"ServiceReserve {label} seed={seed} share={fmtF share 9} " ++
+      s!"credit={fmtF credit 9} tail={fmtF tail 9} debit={fmtF debit 9} actualDebit={fmtF actual 9} " ++
+      s!"margin={fmtF (credit-threshold-debit) 9} " ++
+      "(window with long-run allowances)")
   for d in deadlines.filter (fun d => top / 2 ≤ d) do
     for i in [:pairs+1] do
       let mut full := 0
@@ -13877,6 +13927,7 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
   let price := p.weights.sync * ProbeBand.receiverPart (clockSplit cfg p).1 1
   let gross := price * avg fun r => ProbeGrid.pathMoment cfg p r pi pairs
   let old := avg fun r => Transit.directedLate pi (transit r) (gates.get r) pairs
+  let mut bestFresh := 0.0
   let gated := Vector.ofFn fun i : Fin (pairs+1) =>
     let g (r : Fin R) := probeCut (gates.get r).longest d (pairs+1) i.val
     let wire := avg fun r => Transit.directedLate pi (transit r) ((gates.get r).clip (g r)) pairs
@@ -13911,6 +13962,7 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       let quadratic := avg fun r => min 1 ((a.get r).markRisk (x r) + (rms r / room r)^2)
       let share := drop + queues + nic + beacon + delay
       let fresh := available - delta - fast*share
+      bestFresh := max bestFresh fresh
       let left := beforeProbes - p.weights.missed*(delta + fast*share)
       let budget := beforeJoint - p.weights.missed*(delta + fast*share)
       let readBudget := beforeReading - p.weights.missed*(delta + fast*share)
@@ -13936,6 +13988,13 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
         s!"joint budget {fmtF budget 6} reading budget {fmtF readBudget 6} " ++
         s!"path gross {fmtF gross 6} path bill {fmtF bill 6} path budget {fmtF (budget-bill) 6} " ++
         "(full source, service and timing balance open)")
+  let (a,b,rms) := readingSplit cfg p
+  let fixed := renderedCosts cfg p p.weights (Readout.deviceCharge p.weights a b rms)
+  for i in [:pairs+2] do
+    let s := retainedShare pairs i
+    let budget := s * p.weights.missed * bestFresh - fixed
+    IO.println (s!"{label} service reserve /s delay ms {fmtF (1000*d) 6} share {fmtF s 9} " ++
+      s!"fresh {fmtF bestFresh 6} budget {fmtF budget 9} (timing tail and unconfirmed slots open)")
 
 /-- Illustrative tail parameters for the symbolic ordinary loss bound.
 Balance the three remaining private tails against the MAC allowance,

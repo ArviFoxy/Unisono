@@ -2196,6 +2196,17 @@ the controller's cost and the accumulated Bellman losses. The sign of
 the long-run saving under the full prior remains open. Use `Playback`
 and `OutputGaps` for the actual loss and missed samples in the window.
 
+[`ServiceReserve`](docs/theorems.md#from-timely-delivery-to-playback)
+connects the network calculation to the same timing charges. It asks
+how many timely output slots had a fresh clock and the reference audio
+in cache, then checks which of those slots the receiver was guaranteed
+to play. A symbolic share of playback credit pays for delivery and the
+rest pays for timing. The share is a proof parameter. It changes no
+playback decision or objective weight. The remaining errors are the
+timing cost above that allowance and the cost of slots the feedback
+test could not confirm. Lean proves that the initial wait contributes
+zero to the long-run slot error. Later gaps still cost missed samples.
+
 The `paired timing /s` line measures synchronization on frames heard by
 both speakers of each pair. An equal clock error at both cancels. The
 signed interaction between the predicted difference and its error can

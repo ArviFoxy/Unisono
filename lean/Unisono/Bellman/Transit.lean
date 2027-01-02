@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.PathBalance
+public import Unisono.Bellman.CrossingBalance
 public import Unisono.Bellman.ProbePlayback
 public import Unisono.Bellman.SenderClock
 public import Unisono.Bellman.ProbePrice
@@ -1485,22 +1486,83 @@ private theorem exposed_le_beacons (pairs : ℕ) :
   mul_le_mul_right (ProbeGrid.admissionOutage_le_evaluated dep la c kn hk τs δ
     (fun j => (cuts j).longest) limit β x selected maxQuiet hR hδ hd hx hz hβ pairs b) _
 
+local notation "eligible" pairs:max => (frac * ENNReal.ofReal slow -
+  (ENNReal.ofReal (Callback.erasureLimit dep a) + (debit dep τs cuts pairs + beaconDebit pairs)))
+
 omit hf ht in
-/-- The fresh-cache lower bound uses exactly the same wire and probe
-charges as the controller estimate. All of these charges are explicit
-functions of the population law, deployment and symbolic budgets. -/
-theorem beacon_buffer_rate (pairs : ℕ) :
-    frac * ENNReal.ofReal slow -
-      (ENNReal.ofReal (Callback.erasureLimit dep a) +
-        (debit dep τs cuts pairs + beaconDebit pairs)) ≤
-    frameRate (RequestBuffer.freshAvailable dep la c hk τs) := by
+/-- The wire and beacon bound already applies inside the disjoint
+quotas, on exactly the fresh slots checked by the feedback proof. -/
+theorem beacon_selected_rate (pairs : ℕ) :
+    eligible pairs ≤ frameRate (RequestBuffer.selectedFresh dep la c hk τs) := by
   rw [tsub_le_iff_right]
-  refine (RequestBuffer.fresh_exposed_rate dep la c hk τs (fun r =>
+  refine (RequestBuffer.selectedFresh_rate dep la c hk τs (fun r =>
     ((hcut r).1.1.trans (hcut r).1.2).le) hfit hR hb cuts hp).trans ?_
   exact add_le_add le_rfl (add_le_add le_rfl (add_le_add
     (wireDebit_le dep τs cuts hcut hc hR pairs)
     ((RequestBuffer.exposedRate_le dep la c hk τs start δ hcells cuts hR hδ).trans
       (exposed_le_beacons dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ b x hx pairs))))
+
+omit hf ht in
+theorem beacon_buffer_rate (pairs : ℕ) :
+    eligible pairs ≤ frameRate (RequestBuffer.freshAvailable dep la c hk τs) :=
+  (beacon_selected_rate dep τs cuts hcut hc hR la c hk hb hp hfit start δ limit β maxQuiet
+    hcells hδ selected hd hz hβ b x hx pairs).trans
+      (RequestBuffer.selectedFresh_rate_le dep la c hk τs)
+
+section Reserve
+
+variable {u v : ℝ} {s : ℝ≥0∞}
+local notation "reserve" pairs:max => s * (c.missed : ℝ≥0∞) * eligible pairs
+local notation "charge" => (CrossingBalance.fixed dep la c kn u v +
+  CrossingBalance.reserveRate dep la c hk u v τs s)
+local notation "silent" => CodedSolution.avgExpectedCost unifiedMeasure (W) (Z) la c
+
+omit hf ht in
+/-- Credit delivery only after the cache, deadline and fresh-clock
+tests. The rate on the left is explicit. The remaining rate on the
+right counts timing overruns and slots not guaranteed by feedback. -/
+theorem controller_add_reserve_le (pairs : ℕ) (hu : 0 < u) (hv : 0 < v) (hs : s ≤ 1) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + reserve pairs ≤ silent + charge :=
+  (add_le_add le_rfl (mul_le_mul_right (beacon_selected_rate dep τs cuts hcut hc hR la c hk hb
+    hp hfit start δ limit β maxQuiet hcells hδ selected hd hz hβ b x hx pairs) _)).trans
+      (CrossingBalance.controller_add_selected_le dep la c hk τs hR hu hv hs)
+
+omit hf ht in
+/-- Closed callbacks are outside the receiver decision loss. Delivery
+has already paid for them, so retain that common cost on the left. -/
+theorem settledBetween_add_reserve_le (pairs : ℕ) (clip : ℝ≥0) (n : ℕ → ℕ)
+    (hu : 0 < u) (hv : 0 < v) (hs : s ≤ 1) :
+    limsup (fun j => settledBetween dep la c clip j hk true (n j)) atTop +
+      CrossingBalance.closedRate dep c + reserve pairs ≤ silent + charge :=
+  (add_le_add (CrossingBalance.settledBetween_add_closed_le dep la c hk clip n) le_rfl).trans
+    (controller_add_reserve_le dep τs cuts hcut hc hR la c hk hb hp hfit start δ limit β maxQuiet
+      hcells hδ selected hd hz hβ b x hx pairs hu hv hs)
+
+omit hf ht in
+theorem allLosses_add_reserve_le (pairs : ℕ) (clip : ℝ≥0)
+    (hu : 0 < u) (hv : 0 < v) (hs : s ≤ 1) {z : ℝ}
+    (hcap : z ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound (EvalWeights.ofWeights c))) :
+    deviceFloor dep la c kn.speedBound z pairs +
+        limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop +
+      reserve pairs ≤ silent + charge :=
+  (add_le_add (deviceFloor_add_allLosses_le dep la c hk clip hR hcap pairs) le_rfl).trans
+    (controller_add_reserve_le dep τs cuts hcut hc hR la c hk hb hp hfit start δ limit β maxQuiet
+      hcells hδ selected hd hz hβ b x hx pairs hu hv hs)
+
+omit hf ht in
+/-- Sufficient budget test. Finiteness alone does not discharge it. -/
+theorem below_silence_of_reserve (pairs : ℕ) (hu : 0 < u) (hv : 0 < v) (hs : s ≤ 1)
+    (h : charge < reserve pairs) :
+    (P).avgExpectedCost unifiedMeasure (W) la c <
+      (Z).leastExpectedCost unifiedMeasure (W) la c := by
+  rw [silence_least_eq_avg]
+  by_contra! hle
+  exact (ENNReal.add_lt_add_of_le_of_lt
+    (unified_silence_avgExpectedCost_lt_top dep la c).ne hle h).not_ge
+      (controller_add_reserve_le dep τs cuts hcut hc hR la c hk hb hp hfit start δ limit β maxQuiet
+        hcells hδ selected hd hz hβ b x hx pairs hu hv hs)
+
+end Reserve
 
 omit hcut hc hb hp hfit hcells hf ht in
 include hk in

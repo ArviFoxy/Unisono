@@ -735,6 +735,13 @@ def freshIdle (t : Time) (r : Fin R) (p : U) : ℕ :=
     (stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k) ∧
       fresh dep la c hk p r k ∧ receiverClosed dep la c hk p r k then 1 else 0
 
+/-- Timely, fresh cache slots inside the disjoint delivery quotas.
+These are exactly the slots tested by `freshIdle` before looking at playback. -/
+def selectedFresh (t : Time) (r : Fin R) (p : U) : ℕ :=
+  ∑ k ∈ range (K p r t), if ¬ callbackClosed ((W p).speaker r) k ∧
+    (stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k) ∧
+      fresh dep la c hk p r k then 1 else 0
+
 /-- Fresh opportunities left unused under a proposed set of issues.
 A late callback cannot count as a fresh opportunity. -/
 def idleFor (t : Time) (p : U) (x : Fin R → ℕ → Bool) (r : Fin R) : ℕ :=
@@ -765,6 +772,23 @@ theorem freshIdle_le (t : Time) (r : Fin R) (p : U) :
 
 local notation "stale" => staleSlots dep la c hk τs
 local notation "rest" => freshIdle dep la c hk τs
+
+/-- Every fresh slot in the delivery quota is either rendered or
+counted in the controller's unused opportunities. Closed callbacks
+are excluded before applying this split. -/
+theorem selectedFresh_le_played (t : Time) (r : Fin R) (p : U) :
+    (selectedFresh dep la c hk τs t r p : ℝ) ≤
+      covered (mask dep la c hk false p r) (K p r t) + (rest t r p : ℝ) := by
+  simp only [selectedFresh,covered,mask,Bool.false_eq_true,↓reduceIte,Gap.occurrences,freshIdle,
+    Nat.cast_sum,← sum_add_distrib]
+  refine sum_le_sum fun k _ => ?_
+  split
+  next h =>
+    simp only [h.1,h.2.1,h.2.2,true_and]
+    cases receiverClosed dep la c hk p r k <;> norm_num
+  next =>
+    rw [Nat.cast_zero]
+    exact add_nonneg (by split <;> norm_num) (Nat.cast_nonneg _)
 
 theorem unused_split (t : Time) (r : Fin R) (p : U) :
     unused dep la c hk τs p r (K p r t) = rest t r p + stale t r p := by
@@ -938,27 +962,31 @@ private theorem full_quota (t : Time) (j : Fin R) (p : U)
   simp only [he,sum_const,card_range,nsmul_eq_mul,mul_one,← Nat.cast_mul]
   exact Nat.cast_le.mpr ((Nat.mul_le_mul_left _ (quota_le dep)).trans_eq (Nat.mul_comm ..))
 
-private theorem selected_le_fresh_add_stale (t : Time) (j : Fin R) (p : U) :
-    cohort t j p ≤ usable t j p + stale t j p := by
-  rw [selectedSlots,freshAvailable,staleSlots,← sum_add_distrib]
+theorem selected_split (t : Time) (j : Fin R) (p : U) :
+    cohort t j p = selectedFresh dep la c hk τs t j p + stale t j p := by
+  rw [selectedSlots,selectedFresh,staleSlots,← sum_add_distrib]
+  refine sum_congr rfl fun k _ => ?_
+  by_cases h : fresh dep la c hk p j k
+  · simp only [h,and_true,not_true_eq_false,and_false,↓reduceIte,add_zero]
+  · simp only [h,Bool.false_eq_true,and_false,not_false_eq_true,and_true,↓reduceIte,zero_add]
+
+theorem selectedFresh_rate_le :
+    frameRate (selectedFresh dep la c hk τs) ≤ frameRate usable := by
+  refine liminf_le_liminf (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (Erasure.count_mono fun j p => ?_) _)
+  rw [selectedFresh,freshAvailable]
   refine sum_le_sum fun k _ => ?_
   split
-  · next h =>
-    by_cases hx : fresh dep la c hk p j k
-    · rw [ite_eq_left ⟨⟨h.1,h.2.1⟩,hx⟩]
-      exact Nat.le_add_right _ _
-    have hg := And.intro h.1 (And.intro h.2 hx)
-    rw [ite_eq_left hg]
-    exact Nat.le_add_left _ _
-  exact Nat.zero_le _
+  · next h => rw [ite_eq_left ⟨⟨h.1,h.2.1.1⟩,h.2.2⟩]
+  · exact Nat.zero_le _
 
 include ht hf hR hb in
 /-- Count fresh cache opportunities and charge wire exposure
 and stale slots together. A fully paid route has no further
 stale charge. No playback or service hypothesis enters this rate. -/
-theorem fresh_exposed_rate {a : Fin R → ℝ}
+theorem selectedFresh_rate {a : Fin R → ℝ}
     (ha : ∀ j, a j ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead j)) :
-    F * slow ≤ frameRate usable + (ENNReal.ofReal (Callback.erasureLimit dep a) +
+    F * slow ≤ frameRate (selectedFresh dep la c hk τs) + (ENNReal.ofReal (Callback.erasureLimit dep a) +
       (Direct.wireDebit dep τs cuts +
         longRun (fun t => Erasure.expectedCount (exposed dep la c hk τs cuts t)))) := by
   let q := fun t j p => (wireAt t) j p + (exposed dep la c hk τs cuts t j p : ℝ≥0∞)
@@ -967,7 +995,7 @@ theorem fresh_exposed_rate {a : Fin R → ℝ}
     funext p
     rw [roomMean,roomMean,roomMean]
     simp only [q,sum_add_distrib,mul_add]
-  refine rate_of_quota dep c τs hR ha usable q ?_ ?_ ?_
+  refine rate_of_quota dep c τs hR ha (selectedFresh dep la c hk τs) q ?_ ?_ ?_
   · intro t
     rw [split]
     exact (Direct.measurable_wireBill dep la c hk τs cuts t).add
@@ -987,7 +1015,16 @@ theorem fresh_exposed_rate {a : Fin R → ℝ}
   rw [← add_assoc,add_right_comm _ ((wireAt t) j p),add_right_comm _ (closedAt t j p) (stale t j p : ℝ≥0∞)]
   refine add_le_add (add_le_add ?_ le_rfl) (Direct.late_le_wire dep la c hk τs hb cuts t j p)
   rw [← Nat.cast_add]
-  exact Nat.cast_le.mpr (selected_le_fresh_add_stale dep la c hk τs t j p)
+  exact Nat.cast_le.mpr (selected_split dep la c hk τs t j p).le
+
+include ht hf hR hb in
+theorem fresh_exposed_rate {a : Fin R → ℝ}
+    (ha : ∀ j, a j ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead j)) :
+    F * slow ≤ frameRate usable + (ENNReal.ofReal (Callback.erasureLimit dep a) +
+      (Direct.wireDebit dep τs cuts +
+        longRun (fun t => Erasure.expectedCount (exposed dep la c hk τs cuts t)))) :=
+  (selectedFresh_rate dep la c hk τs ht hf hR hb cuts ha).trans
+    (add_le_add (selectedFresh_rate_le dep la c hk τs) le_rfl)
 
 private theorem target_le_fresh (t : Time) (p : U) :
     ref t p ≤ freshTarget dep la c hk τs cuts t p + ∑ j, exposed dep la c hk τs cuts t j p := by

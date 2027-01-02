@@ -7286,8 +7286,11 @@ the mean of the probe allowances plus the mean of the
 
     fresh cached slots/s ≥ max(0, (q / b) × f / E − erasureLimit − D_wire − f × E × B).
 
-[`RequestBuffer.fresh_exposed_rate`](../lean/Unisono/Bellman/RequestBuffer.lean)
-proves this accounting path by path before averaging. On a remote
+[`RequestBuffer.selectedFresh_rate`](../lean/Unisono/Bellman/RequestBuffer.lean)
+and `Transit.beacon_selected_rate` prove this same lower bound even
+when counting only slots in the disjoint delivery quotas. This
+restriction lets the [playback proof](#from-timely-delivery-to-playback)
+use the same slots as the network calculation. On a remote
 route above all its wire cutoffs, each block pays for b frames, enough
 to cover its entire quota q. On other routes, each selected open slot
 either has a fresh cached window or contributes one stale slot. This
@@ -10384,6 +10387,116 @@ of 60,324 samples on one speaker, about 1.26 seconds at 48 kHz.
 Of the 80,269 silent output slots across the eight HiFi windows,
 77,233 occurred on that draw. A silent output pays the miss price
 even when every frame that did play covered its timing charge.
+
+#### From timely delivery to playback
+
+The [network calculation](../lean/Unisono/Bellman/Transit.lean)
+gives a lower bound G on the long-run rate of eligible output slots,
+averaged over speakers. A slot is eligible when the callback is still
+open, the reference block met its delivery deadline, the slot is in
+that block's quota, the interpolation window is in cache and the clock
+is fresh. The controller may still be unable to reach the right position
+without violating a speed limit or timing guard.
+
+For a prefix ending at T let Aₜ be the eligible slot count per speaker.
+Let Uₜ count eligible slots on which `Service.forcedAt` could not
+guarantee a command from the history of local offers. For each speaker,
+`RequestBuffer.selectedFresh_le_played` and `freshIdle_le` prove
+
+    eligible slots ≤ rendered slots + eligible slots left silent
+    eligible slots left silent ≤ eligible slots without a guarantee
+
+These tests apply to the implemented receiver, including retries after
+gaps. Late callbacks have already been removed from G. The proof does
+not charge them again.
+
+Credit for the same playback must be shared with the preceding
+first-crossing estimate. Choose any s between zero and one as the
+share reserved for delivery. With the same missed sample price M,
+frame prices qᵢ, values and fixed charges as above, compute
+
+    tailₜ(s)  = Σᵢ max(0, qᵢ − (1 − s) × valueᵢ)
+    debitₜ(s) = tailₜ(s) + s × M × Uₜ
+    D(s)      = limsupₜ E[debitₜ(s)] / T
+
+[`CrossingBalance.reserve_payment`](../lean/Unisono/Bellman/CrossingBalance.lean)
+shows that Qₜ + s × M × Aₜ fits within the rendered credit, the fixed
+crossing edge and debitₜ(s). At s = 0 the tail is the original per-frame
+excess. At s = 1 it is the entire request timing charge Qₜ. All s use
+the same playback. The proof uses the lower integral of the combined
+debit without an independence assumption.
+
+`reserveRate_eq_recurring` lets the proof omit slots before each
+speaker's initial cutoff from Uₜ. Their entire contribution is at most
+s × M × `startupAllowance`, which has finite expectation independent
+of T. Dividing by T removes this term. The receiver retains all its
+state, the first frame still pays for timing, and a later restart never
+resets the cutoff.
+
+The three comparisons in `Transit` share the same right side. They hold
+over the full prior under the delivery, cache, beacon and hardware
+conditions of `beacon_selected_rate`, with arbitrary symbolic weights
+and positive reading split parameters.
+
+    controller cost + s × M × G ≤ silence cost + fixed + D(s)
+    settled receiver losses + closed rate + s × M × G ≤ silence cost + fixed + D(s)
+    device floor + all Bellman losses + s × M × G ≤ silence cost + fixed + D(s)
+
+`controller_add_reserve_le` proves the first comparison.
+`settledBetween_add_reserve_le` uses the upper limit of the settled
+part of `betweenLoss` for arbitrary handover horizons. The closed rate
+is the lower rate of the compulsory callback cost already removed from
+those decisions. `allLosses_add_reserve_le` uses the upper limit of all
+losses with the usual device floor witness.
+
+`below_silence_of_reserve` needs **D(s) < s × M × G − fixed**.
+This last step is open. `reserveRate_finite` uses all of the timing
+charge and allows every slot to be unconfirmed. It only proves
+finiteness. The established upper bound still exceeds silence on all
+eight profiles.
+
+With `--windows`, `service reserve /s` reports the budget on the
+right of this strict test for each probe deadline, using the best
+eligible rate from the tested gates and retry bounds. `ServiceReserve`
+reports the actual window credit s × M × Aₜ / T, the timing tail and
+the debit per second. `actualDebit` replaces unconfirmed slots with
+eligible slots that actually went silent. The difference measures the
+slack in the feedback test. The window margin uses observed credit
+and long-run fixed allowances. Use `Playback` for actual savings.
+
+For example, take s = 6/7, the last interior point on the default
+reporting grid. The budget uses the largest G in the probe sweep.
+The remaining columns use the eight warmed windows per profile above.
+All entries are Float evaluations in weighted cost units/s. The
+budget is a target for the full-prior rate. Neither the sample mean
+nor the largest sampled debit bounds that rate.
+
+| Profile | Budget | Mean timing tail | Mean debit | Mean actualDebit | Largest debit |
+|---|---:|---:|---:|---:|---:|
+| Unit | 21,982.84 | 0.00 | 725.41 | 0.00 | 4,185.75 |
+| HiFi | 19,066.89 | 0.00 | 9.08 | 2.30 | 68.21 |
+| Live | 21,506.86 | 0.00 | 8.41 | 2.49 | 29.21 |
+| LipSync | 21,501.76 | 0.00 | 4.80 | 0.00 | 27.36 |
+| Monitor | 21,287.35 | 0.00 | 20.59 | 16.23 | 89.32 |
+| Video | 18,708.41 | 0.00 | 6.17 | 1.08 | 23.25 |
+| Smooth | 21,498.71 | 0.00 | 14.10 | 2.50 | 35.07 |
+| Stage | 20,371.03 | 2,720.12 | 2,778.62 | 2,772.91 | 8,085.26 |
+
+The HiFi sweep gives G ≈ 25,068.23 slots/s per speaker. Of the
+2,035 eligible slots without a feedback guarantee across both speakers,
+516 actually went silent. Across **all** slots, 78,592 of 80,269
+silent outputs lacked the audio for the positions the controller
+tried. `SlotChoice.saveMute` was zero on every draw. Holding the
+preceding state fixed, no single replacement turned a silent slot
+into playback with zero misses. Earlier transmission and buffering
+decisions can still affect what is available at that slot.
+
+The reference deadline can miss real playback. In the warm HiFi
+stress draw above the receiver played every slot, but none qualified
+for the delivery quota. `ServiceReserve` reported zero credit and
+a negative margin at s = 6/7, while `Playback` measured savings of
+46,917.53 units/s. The network lower bound is on a rate under the
+joint law. It need not hold on each draw.
 
 #### Playback opportunities on the warmed HiFi draws
 
