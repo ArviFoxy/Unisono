@@ -5077,6 +5077,7 @@ inductive PriceRequest where
   | rise (n : Nat)
   | higher (epoch index : Nat)
   | admission (block speaker : Nat)
+  | recovery (block : Option Nat)
   deriving BEq
 
 /-- Both prices are computed before forking the replay. Keep the forecast
@@ -5095,11 +5096,12 @@ inductive SenderChoice where
   | higher (issued proposed : List Float) (forecast : Float)
   | rise (issued proposed : List Float) (room step linear quadratic gain : Float) (audit : RiseAudit)
   | admission (ready : Bool) (radius margin switchUpper interval error : Float)
+  | recovery (speaker : Nat) (saving : Float)
   deriving BEq
 
 def SenderChoice.changed : SenderChoice → Bool
   | .levels issued proposed .. | .rise issued proposed .. | .higher issued proposed .. => issued != proposed
-  | .admission .. => true
+  | .admission .. | .recovery .. => true
 
 /-- Log the decision independently of its outcome. The physical time is
 used only to check the common history of two replays. -/
@@ -5227,6 +5229,8 @@ structure Trial where
   receipt : Option (Float × Option CallbackPrice)
   continuation : Option Measured
   continuationGaps : List OutputGaps
+  recoveryBatches : Nat
+  recoveryHosts : Nat
   commandSeconds : Float
   extraCommandSeconds : Float
   laterReplays : List (Option Measured)
@@ -5290,6 +5294,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     Except String (Trial × Array FloatArray) := do
   let timingAudit := windows || replayTiming
   let mut visit : Option DecisionVisit := none
+  let mut releases : List (Fin H) := []
+  let mut recoveredBatches := 0
   let priceTimer := !takeProposal && (request matches some (.epoch _))
   let mut receipt : FirstReceipts → Array RequestLog → Option (Float × Option CallbackPrice) := fun _ _ => none
   let mut calls : Array RequestLog := Array.replicate R #[]
@@ -5470,6 +5476,22 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         receipt := timerReceiptGain cfg params states[h] issued limit world.cap.line
       if takeProposal then
         (st,act) := useTimerProposal levels issued action
+    if let some (.recovery atBlock) := request then
+      if let .cap b := ev then
+        if atBlock.isNone || atBlock == some b then
+          let (candidate,saving) := recoveryChoice cfg params issued now action
+          if let some r := candidate then
+            let dst := cfg.host r
+            unless saving.isFinite && 0 < saving && dst != cfg.sender &&
+                action.sends.any (fun (host,msg,_) => host == dst && match msg with
+                  | .audio _ _ _ _ _ info => !info.ready
+                  | _ => false) do throw "Recovery does not change a declined audio header"
+            if visit.isNone then visit := some ⟨t,b,.recovery r.val saving⟩
+            if takeProposal then
+              act := setAdmission dst true action
+              if !releases.contains dst then releases := dst :: releases
+              recoveredBatches := recoveredBatches + 1
+          else if saving != 0 then throw "Recovery without a destination has nonzero savings"
     if let some (.admission block speaker) := request then
       if let .cap b := ev then
         if b == block then
@@ -6095,7 +6117,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     -- fractions of the propagation floor. No latent values enter stepHost.
     if let some f := world.links[cfg.sender][cfg.host r] then
       let some b := world.links[cfg.host r][cfg.sender] | throw "Missing reverse link"
-      let budget := if releasedHost == some (cfg.host r) then params.knobs.maxLat else params.syncBudget
+      let budget := if releasedHost == some (cfg.host r) || releases.contains (cfg.host r)
+        then params.knobs.maxLat else params.syncBudget
       let ceiling := baseRttCeiling budget params.knobs.maxReplyLag
       if let some offset := gatedOffset ceiling f.base b.base then
         residual := residual + p.stale
@@ -6199,6 +6222,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       physical.protectionCounts.map (·.scale (rate cfg.capBlock)),
       physical.groups.map (·.scale (rate cfg.capBlock)), physical.rank.scale (rate cfg.capBlock)⟩,
     arrival,0,[],accounts.reverse,visit,receipt first calls,none,[],
+    recoveredBatches,releases.length,
     commandSeconds / ((w.stop-w.warm)*(max 1 R).toFloat),0,[]⟩,outputs)
 
 /-- Check all observed outputs, including silence, on one device timeline. -/
@@ -9629,6 +9653,30 @@ private def testAdmission (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Flo
       close (wrong.violation / cfg.rate) 1)
     "detect a spurious decline when both forecasts favor acceptance"
 
+  -- With unit miss price and latency priced at one second of
+  -- misses, the two declined radii save 1/4 and 3/8 of a stream.
+  let estimates : AlgState (Fin 3) 2 Float := {AlgState.init kn.latGrid with
+    levels := [(0,0),(1,0)], edges := [(1,⟨0,0,0,1.5⟩),(2,⟨0,0,0,1.25⟩)]}
+  let msg (h : Fin 3) : AlgMsg (Fin 3) 2 Float :=
+    .audio 0 0 0 0 true (syncInfoFor bound estimates h 0)
+  let batch : AlgAction (Fin 3) 2 Float := ⟨[(1,msg 1,none),(2,msg 2,none)],[],[]⟩
+  let choose := recoveryChoice cfg bound estimates 0 batch
+  let onlyFirst := recoveryChoice cfg bound estimates 0 {batch with sends := [(1,msg 1,none)]}
+  let shared := recoveryChoice {cfg with host := fun _ => 1} bound estimates 0 batch
+  check (choose.1 == some 1 && close (choose.2 / cfg.rate) 0.375 &&
+    onlyFirst.1 == some 0 && close (onlyFirst.2 / cfg.rate) 0.25 &&
+    shared.1 == some 0 && close (shared.2 / cfg.rate) 0.5 &&
+    bestRecovery (fun _ : Fin 2 => (0 : Float)) [0,1] == (none,0) &&
+    bestRecovery (fun _ : Fin 2 => (-1 : Float)) [0,1] == (none,0))
+    "price each host once with all its speakers and only the available batch"
+  let veto := fun (st : AlgState (Fin 3) 2 Float) => (recoveryChoice cfg bound st 0 batch).1.isNone
+  check (veto {estimates with edges := estimates.edges.take 1} &&
+    veto {estimates with edges := [(1,⟨0,0,0,1⟩),(2,⟨0,0,0,1.25⟩)]} &&
+    (recoveryChoice cfg bound estimates (bound.fenceAge+1) batch).1.isNone &&
+    (recoveryChoice {cfg with host := fun r => if r == 0 then 0 else 2} bound estimates 0 batch).1.isNone &&
+    (recoveryChoice cfg bound estimates 0 {batch with sends := []}).1.isNone)
+    "veto recovery on a missing, accepted, expired or local clock, or an empty batch"
+
 private def testClockBand (check : Bool → String → IO Unit) (close : Float → Float → Bool)
     (line : Timeline) : IO Unit := do
   let pong (h : Nat) (x y z stamp : Float) : AlgEvent Nat 1 Float :=
@@ -10970,6 +11018,13 @@ def parseOptions (o : Options) : List String → Except String Options
     let some b := last.toNat? | throw "Expected a last sender epoch"
     if a == 0 || b < a || o.priceRequest.isSome then throw "Choose one ordered positive epoch range"
     parseOptions { o with priceRequest := some (.epoch a), priceThrough := some b } xs
+  | "--price-recovery" :: xs => do
+    if o.priceRequest.isSome then throw "Choose only one sender decision"
+    parseOptions {o with priceRequest := some (.recovery none)} xs
+  | "--price-recovery-at" :: block :: xs => do
+    if o.priceRequest.isSome then throw "Choose only one sender decision"
+    let some b := block.toNat? | throw "Expected a capture block number"
+    parseOptions {o with priceRequest := some (.recovery (some b))} xs
   | "--price-admission" :: block :: speaker :: xs => do
     if o.priceRequest.isSome then throw "Choose only one sender decision"
     let some b := block.toNat? | throw "Expected a capture block number"
@@ -11318,6 +11373,7 @@ private def pairedTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
     throw (IO.userError s!"The alternate decision changed the device slots at seed {o.seed+i}")
   return {trial with
     continuation := some alt.result, continuationGaps := alt.gaps,
+    recoveryBatches := alt.recoveryBatches, recoveryHosts := alt.recoveryHosts,
     extraCommandSeconds := alt.commandSeconds - trial.commandSeconds}
 
 /-- All replays branch separately from the same world. Verify that
@@ -12638,6 +12694,8 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
     | .rise n => ("RisePrice",s!"epoch={n}")
     | .higher n j => ("HigherPrice",s!"epoch={n} grid={j}")
     | .admission b r => ("AdmissionPrice",s!"handover={b} speaker={r}")
+    | .recovery none => ("RecoveryPrice","scope=all")
+    | .recovery (some b) => ("RecoveryPrice",s!"scope=one handover={b}")
   for (t,i) in ts.zipIdx do
     let info := match t.visit with
       | none => "commit=false"
@@ -12703,6 +12761,12 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
               s!"reviewGain={review.gain pred} reviewCreditPerSec={credit} " ++
               s!"reviewShortfallPerSec={upper} reviewSelectedPerSec={selected} reviewRegretPerSec={regret} " ++
               s!"reviewSignedPerSec={signed} forecastCeiling={ceiling} {receipt}"
+          | .recovery speaker saving =>
+            let d := diff t
+            s!"firstSpeaker={speaker} firstSavingPerSec={saving} batches={t.recoveryBatches} " ++
+              s!"hosts={t.recoveryHosts} gainSync={w.sync*d.sync} gainLatency={w.latency*d.latency} " ++
+              s!"gainTracking={w.tracking*d.tracking} gainRoughness={w.roughness*d.roughness} " ++
+              s!"gainMissed={w.missed*d.missed} {alternative}"
           | .admission ready radius margin upper interval error =>
             let d := diff t
             s!"ready={ready} radiusMs={1000*radius} marginPerSpeakerSec={margin} " ++
@@ -12718,7 +12782,8 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
     IO.println (s!"{tag} {label} seed={seed+i} {what} {info} changed={t.continuation.isSome} " ++
       s!"mutedSavedPerSec={t.result.muted-alt.muted} skippedSavedPerSec={t.result.skipped-alt.skipped} " ++
       s!"gainPerSec={gain t} low={lo t} high={hi t} clipped={clipped t}")
-  IO.println (s!"{label} one sender decision {what}, changed " ++
+  let title := if request == .recovery none then "repeated sender recovery" else "one sender decision"
+  IO.println (s!"{label} {title} {what}, changed " ++
     s!"{(ts.filter (·.continuation.isSome)).length}/{ts.length}. Positive favors the proposal. " ++
     s!"Paired gain /s {mean gain}, allowing for pending roughness {mean lo} to {mean hi}.")
   IO.println s!"  observed paired gain /s after clipping each cost at {cap} is {mean clipped}"
@@ -16587,7 +16652,7 @@ set_option maxHeartbeats 400000 in
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
-    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--jump-refill NUM DEN] [--transit-us N] [--trace-levels] [--price-epoch N | --price-epochs FIRST LAST | --price-rise N | --price-higher N J | --price-admission B R] [--windows] [--limits-only] | --self-test"
+    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--jump-refill NUM DEN] [--transit-us N] [--trace-levels] [--price-epoch N | --price-epochs FIRST LAST | --price-rise N | --price-higher N J | --price-admission B R | --price-recovery | --price-recovery-at B] [--windows] [--limits-only] | --self-test"
     IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
     IO.println "--prior FILE --limits-only evaluates timing, static propagation, queue and packet-loss bounds for that law."
     IO.println "--proof-prior selects the unmeasured historical inputs for replay."
@@ -16617,6 +16682,8 @@ def main (args : List String) : IO Unit := do
     IO.println "--price-epoch N replays the forecast proposal at sender timer epoch N (first completed round is 1)."
     IO.println "--price-epochs FIRST LAST prices one change at a time on the same draw and reports the gain beyond waiting."
     IO.println "  With multiple runs, EpochFit trains on the first half and scores the second half. Positive gain favors changing."
+    IO.println "--price-recovery replays one host release at each handover where all current clock offers decline."
+    IO.println "--price-recovery-at B tests the same choice only at zero-based capture block B."
     IO.println "--price-admission B R reverses the clock admission bit for speaker R's host at capture block B (both zero-based)."
     IO.println "  Only fresh estimates inside the horizon with an outgoing audio packet qualify. Other draws contribute zero."
     IO.println "--static-runs N samples propagation, interface delay, clock drift and peak beacon buffering."
@@ -16724,6 +16791,12 @@ def main (args : List String) : IO Unit := do
         (parseOptions {} ["--price-higher","2","3"]).toOption.map Options.priceRequest == some (some (.higher 2 3)) &&
         (parseOptions {} ["--price-rise","0"]).toOption.isNone &&
         (parseOptions {} ["--price-rise","2"]).toOption.map Options.priceRequest == some (some (.rise 2)) &&
+        (parseOptions {} ["--price-recovery"]).toOption.map Options.priceRequest ==
+          some (some (.recovery none)) &&
+        (parseOptions {} ["--price-recovery-at","0"]).toOption.map Options.priceRequest ==
+          some (some (.recovery (some 0))) &&
+        (parseOptions paired ["--price-recovery"]).toOption.isNone &&
+        (parseOptions paired ["--price-recovery-at","0"]).toOption.isNone &&
         (parseOptions paired ["--price-admission","2","0"]).toOption.isNone &&
         (parseOptions {} ["--price-admission","1"]).toOption.isNone do
       throw (IO.userError "Expected a single handover and destination")

@@ -623,6 +623,107 @@ decision will affect playback and which peers will play the same
 frames. These selected stress draws give no population frequency or
 guarantee for a different policy.
 
+#### Releasing one host when all clock offers decline
+
+The sender can test whether **every** speaker is remote and has a
+fresh estimate within the latency horizon that fails the usual clock
+limit. This is a statement about offers. A receiver may still be
+playing with an older estimate.
+
+On that event, the sender considers each host with audio already
+scheduled. For a host with radius x and h speakers, the forecast
+assumes those speakers can play and no other host will overlap.
+It estimates the joint saving per second as
+
+```text
+h × (missed × sampleRate − latency × x − syncRisk × tracking × x²).
+```
+
+The sender keeps the first maximum if it is positive and otherwise
+holds. It changes only the ready bit on the chosen host's audio
+packets, including copies and repairs. The default sender always
+holds in this situation. `--price-recovery-at B` and
+`--price-recovery` test one handover and repeated choices respectively.
+Both replay all five costs. The forecast omits synchronization within
+the host as well as overlap with other hosts, speed changes and the
+risk of not having audio available. Those effects can all change the
+realized saving.
+
+**Replay results.** With the HiFi options above, replace
+`--price-admission 8000 R` with `--price-recovery-at 8000` to test
+the sender's choice. On seeds 1, 8, 9, 13 and 14 it changed only
+seed 1, choosing speaker 1. Repeating the choice with
+`--price-recovery` on seeds 0–15 also changed only seed 1.
+
+| HiFi seed 1 | Misses across both outputs | Output restored on speaker 1 | Extra skips | Miss cost saved/s | Other cost added/s | Net gain/s |
+|:--|--:|--:|--:|--:|--:|--:|
+| Original | 100% | 0 s | 0 | 0 | 0 | 0 |
+| One release at block 8,000 | 73.81% | 6.28 s | 2 | 12,568.63 | 74.43 | 12,494.19 |
+| Repeated from startup | 58.89% | 9.87 s | 1 | 19,731.92 | 165.47 | 19,566.44 |
+
+The repeated replay first changed block 215. Its added cost per
+second was 156.91 for tracking, 8.56 for latency and less than 0.001
+for speed changes. Speaker 0 stayed silent throughout, so there were
+no shared frames on which to measure sync. This is still a severe
+playback failure. With no tilt and the default CDF grid, the same
+warmed replay on seed 0 made no change on any of the eight profiles.
+
+For a startup check, use the tilted seed 1 options with `--warm 0
+--seconds 6` and omit `--windows`. HiFi misses fell to 66.17%.
+Stage released 1,563 batches through the end of the requested drain
+and still missed every output. On 217,994 slots it had a clock but
+lacked the required audio. Video first released during the drain,
+after the six-second score window. The other five profiles held.
+These are individual draws. They do not establish a population gain.
+
+[`ClockRecovery.choice_spec`](../lean/Unisono/Bellman/ClockRecovery.lean)
+proves the maximization for the shared scalar kernel.
+`forecast_observable` shows that the selected value, including
+packet availability, uses only the sender's information. Write F for
+this value divided by the total number of speakers. F is zero if
+the sender cannot propose a release.
+
+**What this bounds.** `sender_split` isolates the cost of holding
+against feasible prescriptions that can hold or make that particular
+release. Both sides can reoptimize their future actions. The rest of
+`senderLoss` still includes other choices of host. Given exposure e,
+write m = eF. For a fixed pair of continuations let d be the signed
+reduction in clipped total cost and z its conditional mean given the
+sender's history. The uncovered charge is
+
+```text
+Q(z) = max(0, E[max(0, z − m)] − E[max(0, −z)])
+Q(z) ≤ max(0, E[d]) ≤ Q(z) + e E[F]
+Q(z) ≤ sqrt(MSE(d, m) − MSE(d, z)).
+```
+
+`error_le_rms` subtracts the error that remains even with the exact
+posterior mean. `release_bounds` preserves the optimization over
+feasible policy pairs and can also use the charge given the sender's
+retained state. `surprise_sum_le` bounds the sum of uncovered charges
+by a single horizon cap. No independence between handovers is needed.
+
+With positive miss price, let s be the largest fraction of speakers
+on one host. In the [clock comparison](#synchronization-cost-of-admitting-a-speaker)
+below, every speaker's clipped squared radius X equals t² whenever a
+release is possible. Any fixed speaker i therefore witnesses that
+event, even when the choice of host depends on all estimates.
+
+```text
+E[F] ≤ s × min(P, p k t²) × Pr(all offers eligible and declined)
+E[F] ≤ s × p k × (V + D(i, handover)).
+```
+
+With e = α/N over N possible handovers, `rate_le_propagation` pays
+the propagation term α s p k V once, plus the corresponding long-run
+average excess radius charge. In the two-host HiFi example, s = 1/2.
+The Float propagation term per unit exposure is 79.87 cost units/s
+from `admission propagation` of 159.74. This prices one part of
+[`ClockRecovery.excess_le`](../lean/Unisono/Bellman/ClockRecovery.lean).
+The excess radius and posterior error still need numerical bounds.
+The theorem compares the deployed controller with feasible policies.
+It gives no guarantee for continuously overriding the clock limit.
+
 #### Allowing recovery in the buffer decision
 
 The [first-buffer comparison](#choosing-the-first-buffer) changes the

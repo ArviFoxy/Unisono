@@ -86,6 +86,27 @@ private def samplingLiteral (e : Expr) : Bool :=
     e.isConstOf ``Unisono.Spec.UnifiedWorldKernel.AlgScalar.ofInt ||
     e.isConstOf ``Unisono.Spec.UnifiedWorldKernel.AlgScalar.ofNat
 
+-- Compile this group separately to keep the audit command below
+-- Lean's recursion limit as more population checks are added.
+private def clockRecoveryChecks : Array Name := #[
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.eligible_measurable,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.forecast_observable,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.choose_spec,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.radius_eq,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.forecast_le,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.allowance_le_event,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.allowance_le_propagation,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.proposal_eq,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.sender_split,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.release_bounds,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.error_le_rms,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.surprise_le_rms,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.surprise_sum_le,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.residual_bounds,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.rate_le,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.rate_le_propagation,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.excess_le]
+
 set_option maxHeartbeats 0 in
 run_cmd do
   let env ← getEnv
@@ -145,7 +166,7 @@ run_cmd do
     ``Unisono.Spec.UnifiedWorld.channelStormRaw,
     ``Unisono.Spec.UnifiedWorld.macHolPausedRaw,
     ``Unisono.Spec.UnifiedWorld.devBiasEpRaw]
-  let parametric := physicalInputs ++ #[
+  let parametric := physicalInputs ++ clockRecoveryChecks ++ #[
     ``Unisono.Spec.UnifiedWorld.unifiedWorld,
     ``Unisono.Spec.UnifiedWorld.PathSample.devStartTime,
     ``Unisono.Spec.UnifiedWorld.PathSample.baseRtt_self,
@@ -2559,6 +2580,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.admissionOffer_le_peak,
     ``Unisono.Solutions.Tight.Bellman.admissionOffer_le_radius,
     ``Unisono.Solutions.Tight.Bellman.admissionPeak_le,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.choice_spec,
+    ``Unisono.Solutions.Tight.Bellman.ClockRecovery.share_bounds,
     ``Unisono.Solutions.Tight.Bellman.switchError_bounds,
     ``Unisono.Solutions.Tight.Bellman.switchCharge_bounds,
     ``Unisono.Spec.UnifiedWorld.split1D_affinity_ge,

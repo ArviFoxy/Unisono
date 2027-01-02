@@ -1312,6 +1312,45 @@ def admissionOffer (p : DerivedParams K) (st : AlgState H R K) (dst : H) (now : 
     AlgScalar.le radius p.knobs.maxLat)
   return (AlgScalar.le radius p.syncBudget, radius)
 
+/-- Select the strictly positive maximum. Keep the first representative
+on ties, including distinct speakers at the same host. -/
+def bestRecovery (value : Fin R → K) : List (Fin R) → Option (Fin R) × K
+  | [] => (none, s0)
+  | r :: rs =>
+    let best := bestRecovery value rs
+    let v := value r
+    if AlgScalar.lt s0 v && AlgScalar.le best.2 v then (some r,v) else best
+
+/-- A local speaker, missing probe, expired offer or regular acceptance
+prevents the sender from forecasting no simultaneous playback. -/
+def allDeclined (cfg : AlgConfig H R K) (p : DerivedParams K) (st : AlgState H R K)
+    (now : K) : Bool :=
+  (List.finRange R).all fun r =>
+    decide (cfg.host r ≠ cfg.sender) &&
+      (admissionOffer p st (cfg.host r) now).any fun u => !u.1
+
+/-- Price one destination, counting all its speakers. A release
+changes only audio headers already scheduled for this handover.
+The forecast assumes these speakers play and other hosts stay silent.
+Arrival, stale estimates and actual overlap enter the continuation. -/
+def recoveryValue (cfg : AlgConfig H R K) (p : DerivedParams K) (st : AlgState H R K)
+    (now : K) (a : AlgAction H R K) (r : Fin R) : K :=
+  let dst := cfg.host r
+  let available := a.sends.any fun (h,msg,_) => decide (h = dst) && (msg matches .audio ..)
+  if available then
+    (admissionOffer p st dst now).elim s0 fun u =>
+      let count := ((List.finRange R).filter fun j => decide (cfg.host j = dst)).length
+      sMul (AlgScalar.ofNat count) (admissionSaving cfg.rate p.knobs.syncRisk u.2 p.weights)
+  else s0
+
+/-- Compare holding with releasing a single destination. Only the
+sender's current estimates, schedule and gated packet batch are used. -/
+def recoveryChoice (cfg : AlgConfig H R K) (p : DerivedParams K) (st : AlgState H R K)
+    (now : K) (a : AlgAction H R K) : Option (Fin R) × K :=
+  if allDeclined cfg p st now then
+    bestRecovery (recoveryValue cfg p st now a) (List.finRange R)
+  else (none, s0)
+
 /-- Change only the ready bit on this handover's already scheduled
 packets for one host, including any simultaneous repair and copy. -/
 def setAdmission (dst : H) (ready : Bool) (a : AlgAction H R K) : AlgAction H R K :=

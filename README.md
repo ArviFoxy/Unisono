@@ -1960,6 +1960,26 @@ probes and later timestamped packets from that host. Only the offline
 check uses both clocks to compute `offsetErrorMs`. These replays test
 individual choices on one draw.
 
+Use `--price-recovery-at B` to let the sender choose a single host at
+handover `B`, or `--price-recovery` to repeat the choice at every
+handover, including warm-up. Every speaker must be remote and have a
+fresh, in-range clock estimate that the current controller declines.
+The sender considers only hosts with an audio packet already scheduled.
+It counts the speakers at each host, forecasts the saving from playing
+without overlap and releases the best positive offer. A release changes
+only the ready bit in that host's audio headers.
+
+`RecoveryPrice` reports the first choice and counts changed handovers
+through the requested drain, including warm-up. `firstSavingPerSec`
+sums the forecast over speakers at the chosen host. `gainPerSec`
+averages the realized improvement over all speakers and the whole
+score window. An earlier release can still be playing when the
+sender chooses again. The replay charges
+all five costs, including synchronization on any overlapping frames.
+In the [warmed stress replays](docs/theorems.md#releasing-one-host-when-all-clock-offers-decline),
+the rule helped one speaker on one draw. The other speaker stayed
+silent. The default controller keeps its original clock limit.
+
 The window report compares the sender's preferred common deadline with
 the one it would choose if timing accrued only on delivery for all
 receivers. It reports the share of scored blocks whose preferred

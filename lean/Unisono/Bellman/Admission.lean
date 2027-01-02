@@ -855,7 +855,7 @@ private theorem measurable_offerValue [MeasurableSpace H] [DiscreteMeasurableSpa
     rfl
 
 omit [TimingSupport pop] [Fintype H] in
-private theorem measurable_handoverOffer [MeasurableSpace H] [DiscreteMeasurableSpace H] [Countable H]
+theorem measurable_handoverOffer [MeasurableSpace H] [DiscreteMeasurableSpace H] [Countable H]
     (kn : TightKnobs ℝ) (r : Fin R) (f : Bool → ℝ → ℝ) (hf : ∀ bit, Measurable (f bit)) :
     Measurable fun v : List (Event H R (AlgMsg H R ℝ × CodedSend)) =>
       let tp := tightParamsOfDeployment dep la c kn
@@ -1089,7 +1089,7 @@ private theorem offerRadiusSq_le (p : UnifiedSpace H R) :
   · exact sq_nonneg _
   exact min_le_right ..
 
-private theorem radiusMoment_le (pairs : ℕ) :
+theorem radiusMoment_le (pairs : ℕ) :
     (∫⁻ p, ENNReal.ofReal (offerRadiusSq dep la c hk r b p) ∂unifiedMeasure) ≤
       propagationMoment dep la c kn pairs + radiusInflation dep la c hk r b := by
   by_cases hj : dep.sender = dep.host r
@@ -1369,7 +1369,7 @@ def retainedCharge (exposure : ℝ≥0) (τ : Policy dep la c kn) (z : UnifiedSp
     ∫⁻ p, ENNReal.ofReal (max 0 (-z p)) ∂unifiedMeasure
 
 omit pop [Fintype H] [DecidableEq H] in
-private theorem charge_le_add {f g q : UnifiedSpace H R → ℝ} (d : ℝ≥0∞) (e : ℝ≥0)
+theorem charge_le_add {f g q : UnifiedSpace H R → ℝ} (d : ℝ≥0∞) (e : ℝ≥0)
     (hq : Measurable q) (h : ∀ p, f p ≤ g p + e * q p) :
     (∫⁻ p, ENNReal.ofReal (f p) ∂unifiedMeasure) - d ≤
       ((∫⁻ p, ENNReal.ofReal (g p) ∂unifiedMeasure) - d) +
@@ -1579,7 +1579,7 @@ possible handovers. This does not give the controller the horizon. -/
 def admissionExposure (count : ℕ) (α : ℝ≥0) (_ : ℕ) : ℝ≥0 := α / count
 
 omit pop [Fintype H] [DecidableEq H] in
-private theorem admissionExposure_sum (count : ℕ) (α : ℝ≥0) :
+theorem admissionExposure_sum (count : ℕ) (α : ℝ≥0) :
     (∑ j ∈ range count, (admissionExposure count α j : ℝ≥0∞)) ≤ α := by
   simp only [admissionExposure, sum_const, card_range, nsmul_eq_mul]
   norm_cast
