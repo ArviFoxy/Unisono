@@ -20,6 +20,7 @@ open scoped ENNReal NNReal Classical
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorld.PathSample Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.Unified Unisono.Solutions.Adaptive.UnifiedBoundKernel
+open QueueModulation (tanhMeanGain_nonneg tanh_mean)
 
 set_option linter.concreteInstances false
 variable {H : Type} {R : ℕ}

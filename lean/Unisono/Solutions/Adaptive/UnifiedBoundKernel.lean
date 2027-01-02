@@ -531,22 +531,31 @@ def callbackMomentRate (rate gap moment : K) : K :=
   let gap2 := sMul gap gap
   sMul (sMul rate (sExp maxClockLogRateK)) (sDiv moment (sMul gap2 gap2))
 
-/-- Reflect the stationary Gaussian at each time, then the independent
-regime amplitude. Relative to peak modulation the charge is at most
-exp(-1) cosh(1/2) E[cosh(sigmoid(width Z) - 1/2)]. Use both the range
-and the derivative of the logistic function for the last factor. -/
-def queueModulationAt (width : K) : K :=
-  let two := sQ 2 1
-  let half := sQ 1 2
-  let center := sDiv (sAdd (sExp half) (sExp (sNeg half))) two
-  let slope := sDiv width (sQ 4 1)
-  sMul (sMul (sExp (sNeg s1)) center)
-    (sMin center (sExp (sDiv (squared slope) two)))
-
 /-- For standard normal Z, E[tanh(Z)²] ≤ 1 − E[exp(−Z²)].
 The factor three comes from adding the Gaussian exponents. -/
 def pauseSignSq : K :=
   sSub s1 (sDiv s1 (AlgScalar.sqrt (sQ 3 1)))
+
+def reflectedModulation (a : K) : K :=
+  sDiv (sAdd (sExp a) (sExp (sNeg a))) (sQ 2 1)
+
+/-- If the mean of cosh(A) is bounded by m, reflection of the independent
+Gaussian driver G bounds the mean of exp(A tanh G) by this amount.
+Only the excess over one is multiplied by the second moment. -/
+def stationaryGain (m : K) : K :=
+  sAdd s1 (sMul (sSub m s1) pauseSignSq)
+
+def tanhMeanGain (a : K) : K := stationaryGain (reflectedModulation a)
+
+/-- Reflect the active regime amplitude around 1/2 and bound its
+centered cosh moment by both its range and the sigmoid derivative.
+Average the stationary driver before converting from peak load. -/
+def queueModulationAt (width : K) : K :=
+  let two := sQ 2 1
+  let center := reflectedModulation (sQ 1 2)
+  let slope := sDiv width (sQ 4 1)
+  let moment := sMul center (sMin center (sExp (sDiv (squared slope) two)))
+  sMul (sExp (sNeg s1)) (stationaryGain moment)
 
 /-- The squared pause coefficient and the host queue share the OS score.
 Combine their slopes before taking Gaussian moments. Duration adds a
@@ -630,9 +639,6 @@ def retryDensity (pi variance : K) (n : Nat) : K :=
     let norm := AlgScalar.sqrt (sMul (sMul (sQ 2 1) pi) variance)
     sMin s1 (sDiv s1 (sMul (AlgScalar.ofNat n) norm))
 
-def reflectedModulation (a : K) : K :=
-  sDiv (sAdd (sExp a) (sExp (sNeg a))) (sQ 2 1)
-
 /-- Bound a monotone volatility response by its range and by the
 Gaussian positive-part moment using the sigmoid derivative bound. -/
 def volatilityUpper (response : K → K) (k : K) : K :=
@@ -643,7 +649,7 @@ def volatilityUpper (response : K → K) (k : K) : K :=
   sMin (response k) (sMul center factor)
 
 /-- Report noise uses reflection symmetry of the independent driver. -/
-def reportVolatilitySixth : K := volatilityUpper reflectedModulation (sQ 6 1)
+def reportVolatilitySixth : K := stationaryGain (volatilityUpper reflectedModulation (sQ 6 1))
 
 /-- Jitter estimates use the largest possible modulation for a given regime. -/
 def jitterVolatility (k : K) : K := volatilityUpper sExp k
@@ -748,8 +754,8 @@ def densityLossCaps (pi : K) : K × K :=
   let vm := responseVariance prior.failure.slope networkVariance prior.failure.sd
   let d := sExp (sAdd (sAdd prior.drop.intercept s1) (sDiv vd two))
   let m := sExp (sAdd prior.failure.intercept (sDiv vm two))
-  let drivers := sMul (reflectedModulation prior.linkFailureMod)
-    (reflectedModulation prior.channelFailureMod)
+  let drivers := sMul (tanhMeanGain prior.linkFailureMod)
+    (tanhMeanGain prior.channelFailureMod)
   let tilt := sMul m (retryDensity pi vm prior.retryLimit)
   let cap := macExhaustionK prior.failureCap
   (sMin s1 (sMul two (sMul d (queueModulationAt prior.dropModWidth))),

@@ -2394,11 +2394,6 @@ def retryExposure : Unisono.Spec.Exposure K :=
   let law := prior.retrySlot
   {law with slope := sAdd law.slope (sDiv prior.failure.slope (sAdd s1 s1))}
 
-/-- Reflect the Gaussian path at the packet time. For |t| ≤ 1,
-cosh(a t) ≤ 1 + (cosh a − 1) t². -/
-def tanhMeanGain (a : K) : K :=
-  sAdd s1 (sMul (sSub (reflectedModulation a) s1) pauseSignSq)
-
 def retryDrivers : K :=
   let two := sAdd s1 s1
   sMul (tanhMeanGain (sDiv prior.linkFailureMod two))

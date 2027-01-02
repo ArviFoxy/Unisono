@@ -3,7 +3,6 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedTightDevSharp
 public import Unisono.Bellman.Kernel
 import Mathlib.Analysis.Convex.Deriv
-import Mathlib.Analysis.SpecialFunctions.Trigonometric.Series
 
 /-!
 # Modulation of the delay of an original packet
@@ -18,18 +17,9 @@ open MeasureTheory ProbabilityTheory
 open scoped ENNReal
 open Unisono.Spec Unisono.Spec.UnifiedWorld Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.Unified Unisono.Solutions.Adaptive.UnifiedBoundKernel
+open QueueModulation (affine_mean cosh_quad tanh_mean tanhMeanGain_real)
 
 set_option linter.concreteInstances false
-
-private theorem affine_mean {f : ℝ → ℝ} {a b m : ℝ} (ha : 0 ≤ a) (hb : 0 ≤ b)
-    (hf : ∀ z, 0 ≤ f z) (hm : 0 ≤ m)
-    (h : ∫⁻ z, ENNReal.ofReal (f z) ∂gaussianReal 0 1 ≤ ENNReal.ofReal m) :
-    ∫⁻ z, ENNReal.ofReal (a + b * f z) ∂gaussianReal 0 1 ≤ ENNReal.ofReal (a + b*m) := by
-  simp_rw [ENNReal.ofReal_add ha (mul_nonneg hb (hf _)), ENNReal.ofReal_mul hb]
-  rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
-    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
-    ENNReal.ofReal_add ha (mul_nonneg hb hm), ENNReal.ofReal_mul hb]
-  exact add_le_add le_rfl (mul_le_mul_right h _)
 
 /-- The second derivative of sigmoid² is
 2s(2−3s) · s(1−s) ≤ (2/3) · (1/4). -/
@@ -86,53 +76,6 @@ private theorem volatility_sq (b w : ℝ) :
       linarith only [vol_pair b (w*z)])
   simpa only [mul_one] using hi.trans (affine_mean (sq_nonneg _) (by positivity)
     (fun z => sq_nonneg z) zero_le_one gaussian_second_le_one)
-
-private theorem cosh_quad (a x : ℝ) (hx : |x| ≤ 1) :
-    Real.cosh (a*x) ≤ 1 + (Real.cosh a - 1) * x^2 := by
-  have tail (y : ℝ) := (hasSum_nat_add_iff' 1).mpr (Real.hasSum_cosh y)
-  simp only [Finset.sum_range_one, mul_zero, pow_zero, Nat.factorial_zero, Nat.cast_one,
-    div_one] at tail
-  rw [mul_comm _ (x^2), add_comm, ← sub_le_iff_le_add]
-  refine hasSum_le (fun n => ?_) (tail (a*x)) ((tail a).mul_left _)
-  rw [mul_pow, ← mul_div_assoc, mul_comm (x^2), pow_mul x]
-  refine div_le_div_of_nonneg_right (mul_le_mul_of_nonneg_left ?_ ?_) (by positivity)
-  · exact pow_le_of_le_one (sq_nonneg _)
-      (by rw [← sq_abs]; exact pow_le_one₀ (abs_nonneg _) hx) (Nat.succ_ne_zero n)
-  · rw [pow_mul]
-    exact pow_nonneg (sq_nonneg _) _
-
-theorem tanhMeanGain_real (a : ℝ) :
-    tanhMeanGain a = 1 + (Real.cosh a - 1) * fpTanhSqBound := by
-  have two : (sQ 2 1 : ℝ) = 2 := by
-    change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2
-    norm_num
-  unfold tanhMeanGain reflectedModulation
-  rw [two, pauseSignSq_real, Real.cosh_eq]
-  rfl
-
-theorem tanhMeanGain_nonneg (a : ℝ) : 0 ≤ tanhMeanGain a := by
-  rw [tanhMeanGain_real]
-  exact add_nonneg zero_le_one (mul_nonneg (sub_nonneg.mpr (Real.one_le_cosh _))
-    fpTanhSqBound_pos.le)
-
-/-- The signed coefficient may have arbitrary size. Reflection removes
-the odd terms before we average the remaining squared modulation. -/
-theorem tanh_mean (a : ℝ) :
-    ∫⁻ g, ENNReal.ofReal (Real.exp (a * Real.tanh g)) ∂gaussianReal 0 1 ≤
-      ENNReal.ofReal (tanhMeanGain a) := by
-  rw [tanhMeanGain_real]
-  have hm := Streaming.continuous_tanh.measurable
-  have ha := sub_nonneg.mpr (Real.one_le_cosh a)
-  refine le_trans ?_ (affine_mean zero_le_one ha (fun _ => sq_nonneg _)
-    fpTanhSqBound_pos.le lintegral_tanh_sq_gaussian_le)
-  refine QueueModulation.reflect_le (hm.const_mul a).exp
-    (measurable_const.add (measurable_const.mul (hm.pow_const 2)))
-    (fun _ => (Real.exp_pos _).le) (fun _ => by positivity) ?_
-  intro g
-  have hc := cosh_quad a _ (Streaming.abs_tanh_le_one g)
-  rw [Real.cosh_eq (a * Real.tanh g)] at hc
-  rw [Real.tanh_neg, mul_neg]
-  linarith only [hc]
 
 def jitterExcess : ℝ := (Real.cosh 1 - 1) * fpTanhSqBound
 

@@ -3,7 +3,6 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDevMoments
 public import Unisono.Solutions.Adaptive.UnifiedQueueModulation
-import Mathlib.Analysis.SpecialFunctions.Trigonometric.Series
 
 /-!
 # Device report moments and weighted backlog bounds
@@ -24,6 +23,9 @@ open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Spec.Streaming
 open Unisono.Spec.Processes
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (tanhMeanGain stationaryGain)
+open Unisono.Solutions.Adaptive.Unified.QueueModulation
+  (stationaryGain_pos tanhMeanGain_measurable gain_mean stationary_evaluation tanh_mean)
 open Unisono.Solutions.Adaptive.Unified (hasLaw_hyperCoord_fp lintegral_unified_fst lintegral_unified_regimeExp_eq hasLaw_unified_hyperCoord hasLaw_unified_dynCoord indepFun_unified_hyperCoord indepFun_unified_dynCoord fp_measurable_hostRegime switchedCox_backlog_gt_le switchedCoxRaw_sub_eq_sum_tail)
 
 variable {H : Type} {R : ℕ}
@@ -38,23 +40,8 @@ theorem sigmoid_mono_sharp : Monotone sigmoid := fun a b hab => by
 
 theorem cosh_le_cosh_of_nonneg {a b : ℝ} (ha : 0 ≤ a) (hab : a ≤ b) :
     Real.cosh a ≤ Real.cosh b := by
-  rw [Real.cosh_eq, Real.cosh_eq]
-  have h1 : Real.exp a ≤ Real.exp b := Real.exp_le_exp.mpr hab
-  have h2 : Real.exp (-(a + b)) ≤ 1 := by
-    rw [← Real.exp_zero]; exact Real.exp_le_exp.mpr (by linarith)
-  have hprod : 0 ≤ (Real.exp b - Real.exp a) * (1 - Real.exp (-(a + b))) :=
-    mul_nonneg (by linarith) (by linarith)
-  have hba : Real.exp b * Real.exp (-(a + b)) = Real.exp (-a) := by
-    rw [← Real.exp_add]; congr 1; ring
-  have hab' : Real.exp a * Real.exp (-(a + b)) = Real.exp (-b) := by
-    rw [← Real.exp_add]; congr 1; ring
-  linarith
-
-/-- The reflection argument also applies to the report OU driver. -/
-theorem lintegral_exp_mul_tanh_gaussian_le {a : ℝ} (_ha : 0 ≤ a) :
-    ∫⁻ z : ℝ, ENNReal.ofReal (Real.exp (a * Real.tanh z)) ∂(gaussianReal 0 1)
-      ≤ ENNReal.ofReal (Real.cosh a) :=
-  Unisono.Solutions.Adaptive.Unified.QueueModulation.exp_tanh_le a
+  rw [Real.cosh_le_cosh, abs_of_nonneg ha, abs_of_nonneg (ha.trans hab)]
+  exact hab
 
 /-- Exact symmetry bound `gaussianReal 0 1 (Set.Ioi 0) ≤ ENNReal.ofReal (1 / 2)`. -/
 theorem gaussianReal_Ioi_zero_le_half :
@@ -138,28 +125,31 @@ set_option linter.concreteInstances false
 section Volatility
 variable [law : WorldPrior ℝ] [support : TimingSupport law]
 
-/-- Gaussian modulation is averaged over its own regime mark. For a very
-broad logit use the range of the sigmoid. -/
+/-- Average the report driver at the selected time and the independent
+regime mark. Only the reflected excess pays the driver second moment. -/
 def fpDevGpVolPow6 : ℝ :=
   let a := 6 * law.volatilityWidth / 4
-  min (Real.cosh 6) (Real.cosh (6 * sigmoid law.volatilityCenter) *
-    (Real.exp (a^2 / 2) + a/2))
+  stationaryGain (min (Real.cosh 6) (Real.cosh (6 * sigmoid law.volatilityCenter) *
+    (Real.exp (a^2 / 2) + a/2)))
 
 theorem fpDevGpVolPow6_pos : 0 < fpDevGpVolPow6 := by
   have hw : 0 < law.volatilityWidth := support.positive _ (by simp [WorldPrior.positiveInputs])
-  exact lt_min (Real.cosh_pos _) (mul_pos (Real.cosh_pos _)
-    (add_pos (Real.exp_pos _) (by positivity)))
+  exact stationaryGain_pos (le_min (Real.cosh_pos _).le
+    (mul_nonneg (Real.cosh_pos _).le (add_nonneg (Real.exp_pos _).le (by positivity))))
 
-theorem lintegral_cosh_six_sigmoid_le :
-    ∫⁻ z : ℝ, ENNReal.ofReal (Real.cosh (6 * sigmoid
+theorem report_gain_mean :
+    ∫⁻ z : ℝ, ENNReal.ofReal (tanhMeanGain (6 * sigmoid
       (law.volatilityCenter + law.volatilityWidth * z))) ∂gaussianReal 0 1 ≤
       ENNReal.ofReal fpDevGpVolPow6 := by
   have hw : 0 < law.volatilityWidth := support.positive _ (by simp [WorldPrior.positiveInputs])
+  unfold fpDevGpVolPow6
+  refine gain_mean (a := fun z =>
+    6 * sigmoid (law.volatilityCenter + law.volatilityWidth*z)) ?_ ?_
+  · exact le_min (Real.cosh_pos _).le
+      (mul_nonneg (Real.cosh_pos _).le (add_nonneg (Real.exp_pos _).le (by positivity)))
   let a := 6 * law.volatilityWidth / 4
   let C := Real.cosh (6 * sigmoid law.volatilityCenter)
   have hc : 0 < C := Real.cosh_pos _
-  unfold fpDevGpVolPow6
-  dsimp only
   rw [ENNReal.ofReal_min]
   refine le_min ?_ ?_
   · have top (z : ℝ) : ENNReal.ofReal (Real.cosh (6 * sigmoid
@@ -177,52 +167,6 @@ theorem lintegral_cosh_six_sigmoid_le :
     exact mul_le_mul_of_nonneg_left (gaussian_exp_positive_le (a := a) (by unfold a; positivity)) zero_le
 
 end Volatility
-
-/-- Bound the second moment of the standard Gaussian sign driver.
-The squared hyperbolic secant dominates the Gaussian kernel. -/
-def fpTanhSqBound : ℝ := 1 - 1 / Real.sqrt 3
-
-theorem fpTanhSqBound_pos : 0 < fpTanhSqBound := by
-  have h : 1 < Real.sqrt 3 := by
-    nlinarith only [Real.sq_sqrt (by norm_num : (0:ℝ) ≤ 3), Real.sqrt_nonneg 3]
-  exact sub_pos.mpr (div_lt_one (by positivity) |>.mpr h)
-
-theorem pauseSignSq_real :
-    (Unisono.Solutions.Adaptive.UnifiedBoundKernel.pauseSignSq : ℝ) = fpTanhSqBound := by
-  have three : (sQ 3 1 : ℝ) = 3 := by
-    change ((3 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 3
-    norm_num
-  unfold Unisono.Solutions.Adaptive.UnifiedBoundKernel.pauseSignSq
-  rw [three]
-  rfl
-
-theorem lintegral_tanh_sq_gaussian_le :
-    ∫⁻ z : ℝ, ENNReal.ofReal (Real.tanh z ^ 2) ∂(gaussianReal 0 1)
-      ≤ ENNReal.ofReal fpTanhSqBound := by
-  have h (z : ℝ) : Real.tanh z ^ 2 ≤ 1 - Real.exp (-(z ^ 2)) := by
-    have hc := Real.cosh_pos z
-    have hs := pow_le_pow_left₀ hc.le (Real.cosh_le_exp_half_sq z) 2
-    rw [sq (Real.exp _), ← Real.exp_add, add_halves] at hs
-    have he : Real.tanh z ^ 2 + (Real.cosh z ^ 2)⁻¹ = 1 := by
-      rw [Real.tanh_eq_sinh_div_cosh, div_pow, ← one_div, ← add_div,
-        show Real.sinh z ^ 2 + 1 = Real.cosh z ^ 2 by linarith only [Real.cosh_sq_sub_sinh_sq z],
-        div_self (by positivity)]
-    rw [Real.exp_neg]
-    exact le_sub_iff_add_le.mpr ((add_le_add le_rfl (inv_anti₀ (by positivity) hs)).trans_eq he)
-  have hi : Integrable (fun z : ℝ => Real.exp (-(z ^ 2))) (gaussianReal 0 1) :=
-    (integrable_const (1 : ℝ)).mono' (by fun_prop) (Eventually.of_forall fun z => by
-      rw [Real.norm_of_nonneg (Real.exp_pos _).le]
-      exact Real.exp_le_one_iff.mpr (neg_nonpos.mpr (sq_nonneg _)))
-  have hmean := Unisono.Solutions.Adaptive.Unified.QueueModulation.gaussian_kernel 2
-  simp_rw [show ∀ x : ℝ, 2 * x / 2 = x by intro x; ring,
-    show (1 : ℝ) + 2 = 3 by norm_num] at hmean
-  refine (lintegral_mono (fun z => ENNReal.ofReal_le_ofReal (h z))).trans_eq ?_
-  have hs : Integrable (fun z : ℝ => 1 - Real.exp (-(z ^ 2))) (gaussianReal 0 1) :=
-    (integrable_const (1 : ℝ)).sub hi
-  rw [← ofReal_integral_eq_lintegral_ofReal hs
-    (Eventually.of_forall fun z => (sq_nonneg _).trans (h z))]
-  rw [integral_sub (integrable_const _) hi, integral_const, probReal_univ, one_smul, hmean]
-  rfl
 
 /-- Generic regime-indexed Gaussian expectation bound: if `f : ℝ → ℝ≥0∞` is measurable and
 `∫⁻ z, f z ∂(gaussianReal 0 1) ≤ C`, then for any measurable `W : UnifiedSpace H R → ℝ≥0∞` and
@@ -553,24 +497,23 @@ theorem unified_devGpErr_pow6_sharp_le (dep : Deployment H R) (x : Option (Fin R
         (htanh_m.comp ((measurable_stationaryPath_uncurry 1 1).comp
           (measurable_snd.prodMk (measurable_snd.comp measurable_fst)))))))
   have hstep2 : ∫⁻ p, ENNReal.ofReal (15 * A6 p) ∂unifiedMeasure
-      ≤ ∫⁻ p, ENNReal.ofReal (B6 p) * ENNReal.ofReal (Real.cosh (6 * vol p)) ∂unifiedMeasure := by
+      ≤ ∫⁻ p, ENNReal.ofReal (B6 p) * ENNReal.ofReal (tanhMeanGain (6 * vol p)) ∂unifiedMeasure := by
     have heq_f2 : ∀ p, ENNReal.ofReal (15 * A6 p) = F2 (((B6 p, vol p), V p), p.1 (.devModGP x DeviceGP.report)) :=
       fun p => by dsimp only [F2, A6, B6]; congr 1; ring
     simp_rw [heq_f2]
     have h1 := lintegral_map (μ := unifiedMeasure) hF2_m (((hB6_m.prodMk hvol_m).prodMk hV_m).prodMk hmMod)
     rw [hmap2, lintegral_prod _ hF2_m.aemeasurable] at h1
     rw [← h1]
-    have hS_m : MeasurableSet {q : (ℝ × ℝ) × ℝ | 0 ≤ q.1.1 ∧ 0 ≤ q.1.2} :=
-      (measurableSet_le measurable_const (measurable_fst.comp measurable_fst)).inter
-        (measurableSet_le measurable_const (measurable_snd.comp measurable_fst))
-    have hae : ∀ᵐ q ∂(unifiedMeasure.map fun p => ((B6 p, vol p), V p)), 0 ≤ q.1.1 ∧ 0 ≤ q.1.2 := by
-      rw [ae_map_iff ((hB6_m.prodMk hvol_m).prodMk hV_m).aemeasurable hS_m]
-      exact Eventually.of_forall fun p => ⟨by dsimp only [B6]; positivity, (sigmoid_pos _).le⟩
+    have hae : ∀ᵐ q ∂(unifiedMeasure.map fun p => ((B6 p, vol p), V p)), 0 ≤ q.1.1 := by
+      have hs : MeasurableSet {q : (ℝ × ℝ) × ℝ | 0 ≤ q.1.1} :=
+        measurableSet_le measurable_const (measurable_fst.comp measurable_fst)
+      rw [ae_map_iff ((hB6_m.prodMk hvol_m).prodMk hV_m).aemeasurable hs]
+      exact Eventually.of_forall fun p => by dsimp only [B6]; positivity
     have h2 : ∫⁻ q : (ℝ × ℝ) × ℝ, (∫⁻ y : ℝ≥0 → ℝ, F2 (q, y) ∂(stationaryLaw 1 1))
           ∂(unifiedMeasure.map fun p => ((B6 p, vol p), V p))
-        ≤ ∫⁻ q : (ℝ × ℝ) × ℝ, ENNReal.ofReal q.1.1 * ENNReal.ofReal (Real.cosh (6 * q.1.2))
+        ≤ ∫⁻ q : (ℝ × ℝ) × ℝ, ENNReal.ofReal q.1.1 * ENNReal.ofReal (tanhMeanGain (6 * q.1.2))
           ∂(unifiedMeasure.map fun p => ((B6 p, vol p), V p)) := by
-      refine lintegral_mono_ae (hae.mono fun ⟨⟨b, v⟩, t⟩ ⟨hb, hv⟩ => ?_)
+      refine lintegral_mono_ae (hae.mono fun ⟨⟨b, v⟩, t⟩ hb => ?_)
       dsimp only [F2]
       have hrew : ∀ y, ENNReal.ofReal (b * Real.exp (6 * v * Real.tanh (stationaryPath 1 1 y t)))
           = ENNReal.ofReal b
@@ -581,22 +524,14 @@ theorem unified_devGpErr_pow6_sharp_le (dep : Deployment H R) (x : Option (Fin R
         (measurable_stationaryPath_uncurry 1 1).comp (measurable_id.prodMk measurable_const)
       have hm_exp : Measurable fun z : ℝ => ENNReal.ofReal (Real.exp (6 * v * Real.tanh z)) :=
         ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp (measurable_const.mul htanh_m))
-      have hG := (isGaussianProcess_stationaryPath (1 : ℝ) zero_lt_one).hasGaussianLaw_eval t
-      have hL2 := hG.memLp_two
-      have hmean := integral_stationaryPath (1 : ℝ) zero_lt_one t
-      have hvar : variance (fun y => stationaryPath 1 1 y t) (stationaryLaw 1 1) = 1 := by
-        have h2 := covariance_stationaryPath (1 : ℝ) zero_lt_one t t
-        rw [covariance_self hL2.aemeasurable] at h2; simpa using h2
-      have hlaw : (stationaryLaw 1 1).map (fun y => stationaryPath 1 1 y t) = gaussianReal 0 1 := by
-        rw [hG.map_eq_gaussianReal, hmean, hvar, Real.toNNReal_one]
       rw [lintegral_const_mul' (ENNReal.ofReal b) _ ENNReal.ofReal_ne_top,
-        ← lintegral_map hm_exp hm_sp, hlaw]
-      exact mul_le_mul_of_nonneg_left (lintegral_exp_mul_tanh_gaussian_le (by positivity)) zero_le
+        ← lintegral_map hm_exp hm_sp, (stationary_evaluation t).map_eq]
+      exact mul_le_mul_of_nonneg_left (tanh_mean _) zero_le
     refine h2.trans_eq ?_
     rw [lintegral_map (f := fun q : (ℝ × ℝ) × ℝ =>
-          ENNReal.ofReal q.1.1 * ENNReal.ofReal (Real.cosh (6 * q.1.2)))
+          ENNReal.ofReal q.1.1 * ENNReal.ofReal (tanhMeanGain (6 * q.1.2)))
         ((ENNReal.measurable_ofReal.comp (measurable_fst.comp measurable_fst)).mul
-          (ENNReal.measurable_ofReal.comp (Real.continuous_cosh.measurable.comp
+          (ENNReal.measurable_ofReal.comp (tanhMeanGain_measurable.comp
             (measurable_const.mul (measurable_snd.comp measurable_fst)))))
         ((hB6_m.prodMk hvol_m).prodMk hV_m)]
   refine hstep2.trans ?_
@@ -614,10 +549,10 @@ theorem unified_devGpErr_pow6_sharp_le (dep : Deployment H R) (x : Option (Fin R
       have hB_eq : B6 (θ₁, ω) = B6 (θ₂, ω) := by
         dsimp only [B6]; rw [hM_eq, hne' (.devRegimeParam x DeviceDraw.reportScale _) (by simp [DeviceDraw.reportScale, DeviceDraw.reportVolatility])]
       exact Prod.ext (by rw [hB_eq]) hM_eq)
-    (f := fun z : ℝ => ENNReal.ofReal (Real.cosh (6 * sigmoid (law.volatilityCenter + law.volatilityWidth * z))))
-    (ENNReal.measurable_ofReal.comp (Real.continuous_cosh.measurable.comp
+    (f := fun z : ℝ => ENNReal.ofReal (tanhMeanGain (6 * sigmoid (law.volatilityCenter + law.volatilityWidth * z))))
+    (ENNReal.measurable_ofReal.comp (tanhMeanGain_measurable.comp
       (measurable_const.mul (hsig_m.comp (measurable_const.add (measurable_const.mul measurable_id))))))
-    lintegral_cosh_six_sigmoid_le
+    report_gain_mean
   refine hstep3.trans ?_
   -- Integrate the scale mark in the selected regime.
   have hstep4 : ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (B6 p) ∂unifiedMeasure

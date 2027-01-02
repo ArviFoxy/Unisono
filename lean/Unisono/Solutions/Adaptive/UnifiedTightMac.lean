@@ -364,7 +364,7 @@ private def tilt : ℝ :=
   Real.exp (law.failure.intercept + variance law.failure / 2) *
     retryDensity Real.pi (variance law.failure) law.retryLimit
 
-private def drivers : ℝ := Real.cosh law.linkFailureMod * Real.cosh law.channelFailureMod
+private def drivers : ℝ := tanhMeanGain law.linkFailureMod * tanhMeanGain law.channelFailureMod
 
 private theorem tilt_nonneg : 0 ≤ tilt := by
   unfold tilt
@@ -374,12 +374,12 @@ private theorem tilt_nonneg : 0 ≤ tilt := by
 private theorem driver_mean :
     (∫⁻ z, ∫⁻ g, ENNReal.ofReal (Real.exp (modulation z g)) ∂normal ∂normal) ≤
       ENNReal.ofReal drivers := by
-  have h := QueueModulation.exp_tanh_le law.linkFailureMod
+  have h := QueueModulation.tanh_mean law.linkFailureMod
   have hf := ne_top_of_le_ne_top ENNReal.ofReal_ne_top h
   simp only [modulation, Real.exp_add, ENNReal.ofReal_mul (Real.exp_pos _).le,
     lintegral_mul_const' _ _ ENNReal.ofReal_ne_top]
-  rw [lintegral_const_mul' _ _ hf, drivers, ENNReal.ofReal_mul (Real.cosh_pos _).le]
-  exact mul_le_mul' h (QueueModulation.exp_tanh_le _)
+  rw [lintegral_const_mul' _ _ hf, drivers, ENNReal.ofReal_mul (QueueModulation.tanhMeanGain_nonneg _)]
+  exact mul_le_mul' h (QueueModulation.tanh_mean _)
 
 variable [support : TimingSupport law]
 
@@ -438,7 +438,7 @@ private theorem caps_real :
     norm_num
   unfold densityLossCaps
   simp only [macExhaustionK_eq, QueueModulation.ratioAt_real, networkVariance_real, two,
-    responseVariance, reflectedModulation, dropScale, drivers, tilt, variance, Real.cosh_eq, sq]
+    responseVariance, dropScale, drivers, tilt, variance, sq]
   rfl
 
 omit law support in

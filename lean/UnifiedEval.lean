@@ -6959,13 +6959,20 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
       let wrong := (List.range n).map fun i => ProbeGrid.recentSlot n (n-1) (1+i)
       check (wrong.eraseDups.length < n)
         "an undersized shift would count a packet in both pieces"
-  let reflected (x : Float) := (1 + Float.exp (-2*x)) / 2
+  -- At zero driver the unnormalized price is one. Interpolate from that
+  -- value to the reflected peak using the Gaussian second moment.
+  let adjust (baseline peak : Float) := peak - (peak - baseline) / Float.sqrt 3
+  let driver (x : Float) := adjust 1 ((Float.exp x + Float.exp (-x))/2)
+  let baseline := Float.exp (-1)
+  let halfAmplitude := (Float.exp (-1/2) + Float.exp (-3/2)) / 2
+  let peakRatio := halfAmplitude * Float.exp ((1/8)^2 / 2)
+  let ratio := adjust baseline peakRatio
   let peakDrop := 2 * Float.exp (-11.5 + (3^2 + 0.8^2)/2)
-  let peakMac := 0.6^5 * Float.exp (-3.2 + 5/6 + (2^2 + 0.5^2)/2) / Float.sqrt (34*pi)
-  check (close drop (peakDrop * ((Float.exp (-1/2) + Float.exp (-3/2)) / 2) *
-      Float.exp ((1/8)^2 / 2)) && close mac (peakMac * reflected (1/2) * reflected (1/3)) &&
-      !close mac (peakMac * reflected (1/2)) && !close mac (2*mac) &&
-      !close drop peakDrop && !close mac (peakMac * reflected (1/3)))
+  let macBase := 0.6^5 * Float.exp (-3.2 + (2^2 + 0.5^2)/2) / Float.sqrt (34*pi)
+  check (close drop (peakDrop * ratio) && !close drop (peakDrop * peakRatio) &&
+      close mac (macBase * driver (1/2) * driver (1/3)) &&
+      !close mac (macBase * driver (1/2)) && !close mac (macBase * driver (1/3)) &&
+      !close drop peakDrop && !close mac (2*mac))
     "release caps must integrate both drivers, the drop amplitude and the selected regime variance"
   let (work,jump,fifo) := disruptionRates rate block
   let (work2,jump2,fifo2) := disruptionRates rate (2 * block)
@@ -7018,12 +7025,11 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
       close (Transit.retryFactor cap 1).2 (cap/2) && !close scaled retry &&
       scaled < cap/2 + cap^2/(2*Float.sqrt 2) + cap^3/Float.sqrt 3 + cap^4)
     "the odds bound must attain the maximum for each retry increment"
-  let driver (x : Float) := 1 + (1-1/Float.sqrt 3)*((Float.exp x + Float.exp (-x))/2-1)
   let gain := (Transit.retryDrivers : Float)
   check (close gain (driver (1/4)*driver (1/6)) &&
       !close gain (driver (1/4)) && !close gain (driver (1/2)*driver (1/3)) &&
-      (Transit.tanhMeanGain (0 : Float)) == 1 &&
-      close (Transit.tanhMeanGain (-3 : Float)) (driver 3))
+      (tanhMeanGain (0 : Float)) == 1 &&
+      close (tanhMeanGain (-3 : Float)) (driver 3))
     "retry odds must average both signed path couplings at half their logit slopes"
   let b := population.rtt.median
   let tail := Transit.routeTail pi (b/2) 6
@@ -7166,16 +7172,16 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
     "the paired Taylor allowance covers the geometric tail, halving it misses real spill"
   let changes := block.toFloat * speed^2 * events
   let (peakWork,peakJump,peakFifo) := disruptionRatesAt 1 rate block
-  let ratio := (Float.exp (-1/2) + Float.exp (-3/2)) / 2 * Float.exp ((1/8)^2 / 2)
   check (close peakWork (rate * speed^3 * load) && close peakJump (2 * changes) &&
       !close peakJump changes && !close peakJump (4 * changes))
     "charge work once and changes once each for capture backlog and the clipped callback"
-  let atZero := (Float.exp (-1/2) + Float.exp (-3/2)) / 2
-  let wide := ((1 + Float.exp (-1)) / 2)^2
+  let atZero := adjust baseline halfAmplitude
+  let wide := adjust baseline (((1 + baseline) / 2)^2)
   check (close work (ratio * peakWork) && close jump (ratio * peakJump) &&
       close fifo peakFifo && !close fifo (ratio * peakFifo) &&
       close (queueModulationAt 0) atZero && close (queueModulationAt 4) wide &&
-      atZero < ratio && ratio < wide && wide < 1 && ratio^2 < Float.exp (-1))
+      baseline < atZero && atZero < ratio && ratio < wide && wide < 1 &&
+      !close work (peakRatio * peakWork) && !close jump ((1-1/Float.sqrt 3) * peakRatio * peakJump))
     "reflect both Gaussian drivers, cap broad amplitudes and charge once even at zero modulation"
   check (work > 0 && jump > 0 && fifo > 0 && close work work2 &&
     close (2 * jump) jump2 && close fifo (16 * fifo2))
@@ -16037,11 +16043,13 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
     let pi := Float.acos (-1)
     let (drop,mac) := densityLossCaps pi
     let norm := if n == 0 then 1 else n.toFloat * Float.sqrt (12*pi)
-    let expectedDrop := 2 * Float.exp (-4.5) * ((1 + Float.exp (-1)) / 2)^2
+    let reflected := ((1 + Float.exp (-1)) / 2)^2
+    let expectedDrop := 2 * Float.exp (-4.5) * (reflected - (reflected - Float.exp (-1))/Float.sqrt 3)
     let p : Float := 0.5
     let exhausted := p ^ (n + 1).toFloat
     let backoff := if n == 0 then 0 else (2 : Float) ^ (n-1).toFloat
-    let expectedMac := exhausted * (Float.exp (-1) + Float.exp (-3)) / norm
+    let maximumMac := Float.exp (-1) + Float.exp (-3)
+    let expectedMac := exhausted * (maximumMac - (maximumMac - 2*Float.exp (-2))/Float.sqrt 3) / norm
     -- With one slot of slack, compare the single-exponential recurrence
     -- against the simulator's distribution of successful backoff sizes.
     let mut delayed := 0.0
@@ -16061,7 +16069,8 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
     hostLoadCap := 1/2, osLoad := ⟨-2,1,1⟩, osPause := ⟨2,3,-1,1⟩, loadModulationWidth := 1}
   let (device,peak,avg,weighted) : Float × Float × Float × Float := pauseMoments
   let expected := 4 * Float.exp 2 * (1 - 1 / Float.sqrt 3)
-  let mod := Float.exp (-1) * ((Float.exp 0.5 + Float.exp (-0.5)) / 2) * Float.exp (1/32)
+  let raw := ((Float.exp 0.5 + Float.exp (-0.5)) / 2) * Float.exp (1/32)
+  let mod := Float.exp (-1) * (raw - (raw-1)/Float.sqrt 3)
   -- With two seconds queued and one new second, a cap of three
   -- is reached exactly. Dropping the interaction would give only 7.
   unless close (pauseWorkSq (4 : Float) 6) 9 && 4 + (6 : Float) / 2 < 9 &&
@@ -16078,9 +16087,11 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
     quantization := ⟨4,1⟩, report := ⟨2,1/3⟩, pauseBias := ⟨3,-1,1/2⟩,
     volatilityCenter := 0, volatilityWidth := 2/3}
   let (q2,g2,g6,b2) : Float × Float × Float × Float := reportMoments
-  let factor := (Float.exp 3 + Float.exp (-3)) / 2 * (Float.exp 0.5 + 0.5)
+  let reflected := (Float.exp 3 + Float.exp (-3)) / 2 * (Float.exp 0.5 + 0.5)
+  let factor := reflected - (reflected-1)/Float.sqrt 3
   unless close q2 (4 * Float.exp 2) && close g2 (4 * Float.exp (20/9)) &&
       close b2 (9 * Float.exp 2.5) && close g6 (960 * Float.exp 2 * factor) &&
+      !close g6 (960 * Float.exp 2 * reflected) &&
       !close q2 g2 && !close g6 (15 * g2^3) do
     throw (IO.userError "The device report moments must use the respective population spreads")
   -- For log spread 1/3 a single regime pays exp(2/3) in place
@@ -16096,7 +16107,8 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
       !close Transit.jitterMeanGain (jitterVolatility (1 : Float)) do
     throw (IO.userError "Packet jitter must average both the path and its active volatility")
   let _wide : WorldPrior Float := {_reports with volatilityWidth := 4}
-  unless close reportVolatilitySixth ((Float.exp 6 + Float.exp (-6)) / 2) &&
+  let wide := (Float.exp 6 + Float.exp (-6)) / 2
+  unless close reportVolatilitySixth (wide - (wide-1)/Float.sqrt 3) &&
       close Transit.jitterMeanGain (1 + excess) do
     throw (IO.userError "Wide volatility must still respect the sigmoid range")
   -- The episode amplitude is independent of the active duty fraction.
