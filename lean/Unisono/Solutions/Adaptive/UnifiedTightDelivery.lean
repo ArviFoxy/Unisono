@@ -37,7 +37,7 @@ open Unisono.Solutions.Adaptive.Unified
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
-  (floorPrice retainedDelivery syncAt levelMean levelSpread gridSpread projectOffer reachableIndex)
+  (retainedDelivery gridSpread projectOffer reachableIndex)
 
 variable {H : Type} {R : ℕ}
 

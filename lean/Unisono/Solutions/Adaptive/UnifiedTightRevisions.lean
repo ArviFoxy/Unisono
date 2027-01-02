@@ -413,7 +413,7 @@ private theorem update_frame [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Der
   split_ifs with hi hc
   · simp only [revised, hi, Bool.not_true, Bool.false_and, Bool.false_eq_true, false_implies]
   · exact fun _ => ⟨rfl,hi⟩
-  simp only [revised, bne_self_eq_false, Bool.and_false, Bool.false_eq_true, false_implies]
+  all_goals simp only [revised, bne_self_eq_false, Bool.and_false, Bool.false_eq_true, false_implies]
 
 private structure Step (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → Option ℝ)
     (s t : AlgState H R ℝ) : Prop where

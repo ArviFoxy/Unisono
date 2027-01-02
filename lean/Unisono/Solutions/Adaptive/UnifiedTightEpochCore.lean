@@ -634,7 +634,9 @@ def stepEpochHist [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams
     hist ++ [⟨0, levelListFn tp.knobs.maxLat lv, tgtLat⟩]
   else if stS.switchFrame + swCool ≤ nextFrame then
     let lv := computeLevelList cfg tp edges tgtLat rounds stS.levels
-    hist ++ [⟨nextFrame, levelListFn tp.knobs.maxLat lv, tgtLat⟩]
+    if acceptRevision cfg tp edges tgtLat rounds stS.levels lv then
+      hist ++ [⟨nextFrame, levelListFn tp.knobs.maxLat lv, tgtLat⟩]
+    else hist
   else hist
 
 /-- Prefix-monotone ghost history of all coordinated sender playout-level epochs up to step `n`. -/
@@ -900,9 +902,8 @@ theorem updateSenderLevels_stepEpochHist [WorldPrior ℝ] (dep : Deployment H R)
     rw [dite_eq_left hhist_ne] at htip
     obtain ⟨htip_sw, htip_lv, htip_prev⟩ := htip
     simp only [hst_ne, Bool.false_eq_true, ↓reduceIte]
-    by_cases hcool : stS.switchFrame + levelSwitchCooldown cfg tp.knobs ≤ stS.capCount * cfg.capBlock
-    · simp only [hcool, ↓reduceIte]
-      set lv := computeLevelList cfg tp edges tgtLat rounds stS.levels
+    split_ifs with hcool
+    · set lv := computeLevelList cfg tp edges tgtLat rounds stS.levels
       set eNew : TightEpoch R := ⟨stS.capCount * cfg.capBlock, levelListFn tp.knobs.maxLat lv, tgtLat⟩
       have hlen_pos : 0 < hist.length := List.length_pos_of_ne_nil hhist_ne
       have hne' : hist ++ [eNew] ≠ [] := by simp
@@ -961,10 +962,10 @@ theorem updateSenderLevels_stepEpochHist [WorldPrior ℝ] (dep : Deployment H R)
           rw [← htip_sw] at hle_last
           omega
         · exact le_rfl
-    · simp only [hcool, ↓reduceIte]
+    all_goals
       refine ⟨hempty, hhead, hsp, hsw_le, hgood, ?_, hst_ne, fun _ _ _ hv => hv,
         fun _ _ _ hold => hold, ?_⟩
-      · rw [dite_eq_left hhist_ne]; exact ⟨htip_sw, htip_lv, htip_prev⟩
+      · exact ⟨htip_sw, htip_lv, htip_prev⟩
       · intro e he
         obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem he
         have hmono := hist_strictMono_of_spaced

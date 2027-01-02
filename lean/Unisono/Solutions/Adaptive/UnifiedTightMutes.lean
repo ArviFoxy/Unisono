@@ -42,8 +42,6 @@ open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive (fecGroup codedSendOf playAt asked_step_eq askedNext_monotone askedNext_succ askedNext_succ_of_asked)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
-  (levelMean levelSpread)
 
 variable {H : Type} {R : ℕ}
 

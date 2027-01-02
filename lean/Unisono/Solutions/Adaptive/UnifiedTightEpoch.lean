@@ -1493,7 +1493,7 @@ theorem tightEpochHist_step_cases [pop : WorldPrior ℝ] [TimingSupport pop] (de
       simp only [h1f, Bool.false_eq_true, ↓reduceIte]
       split_ifs
       · exact Or.inr ⟨_, rfl, fun _ => by dsimp only [stS, st] at hcap_eq ⊢; rw [hcap_eq]⟩
-      · exact Or.inl rfl
+      all_goals exact Or.inl rfl
   have hhc_le : st.handedNext ≤ (σ.states w la (n + 1)).handedNext := by
     change st.handedNext ≤ (st.step σ w la).handedNext
     unfold CodedState.step

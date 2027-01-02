@@ -10,7 +10,10 @@ nothing about the numerical size of a bound. The audit also checks the
 objective fields in the specification and the shared evaluator, and
 checks that each enters the corresponding cost calculation.
 
-**Replay versions.** The [scheduled copy comparison](#timing-a-copy-before-feedback),
+**Replay versions.** The [fractional delay review](#holding-a-delay-between-two-grid-points)
+records replays with the new sender rule. The 64-draw HiFi tables and
+the counts of 320 timer commitments in the older analyses below
+predate that rule. The [scheduled copy comparison](#timing-a-copy-before-feedback),
 the Video buffer examples and the four-profile reading balance below
 use the sender with delayed copies. Older simulation examples in this
 guide record earlier controller revisions. Adding a packet changes
@@ -2493,8 +2496,10 @@ change freely within the constraints of the model.
 
 On six draws the forced mutes alone account for every miss. The
 incoming position adds a positive lower bound on four other draws.
-On seed 47 the receiver had audio in its cache for all 248 misses.
-Timing checks rejected 124 outputs per speaker. Both delivery bounds
+On seed 47 the old controller had audio in its cache for all 248 misses.
+Timing checks rejected 124 outputs per speaker. The
+[revised sender](#holding-a-delay-between-two-grid-points) avoids
+this jump on the same draw. Both delivery bounds
 are zero. The remaining 53 draws have no misses, so both savings
 ceilings are zero. We reran seeds 0–7 and every additional seed with
 misses for the advance calculation. An earlier decision could change
@@ -3270,6 +3275,133 @@ Live 1/11, LipSync 2/4, Monitor 2/5, Video 0/1 and Smooth 1/11.
 Stage had no changed deadlines. The 18 unresolved rounds are unscored.
 These counts describe a finite replay with shared seeds. They estimate
 neither the missed-sample rate nor the avoidable part of the regret.
+
+#### Holding a delay between two grid points
+
+A gradual descent can put a delay inside a delivery bin. Charging that
+delay as the lower endpoint can give a later refill credit for the
+entire bin, even when the shorter delay would already play much of it.
+The [sender](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+checks the proposed schedule a second time if any delay would rise from
+inside a bin. All speakers keep their old schedule or take the new one
+together. The sender still processes the reports on a hold.
+
+The two endpoint miss fractions are priced using the coverage credit
+at the actual delay. Spread uses the continuous group mean. The
+latency and tracking difference and the estimated cost of the movement
+are common to both endpoints. The transition estimate can be wrong
+about the receiver's response, including its change of speed. The
+Bellman comparison retains the actual roughness charge.
+
+Let [l, h] be the resulting forecast range for the saving from changing
+the schedule. Holding costs at most max(0, h) in regret and switching
+costs at most max(0, −l). The sender switches only if the latter is
+smaller. In [Timer.Revision](../lean/Unisono/Bellman/Revision.lean),
+`endpoint` and `minimax` prove the two-action result for that interval.
+`cell_width`, `width` and `worst_le_half` bound the smaller regret by
+half the sum of the changed speakers' price widths across both commands.
+An exact grid deadline has zero width. A speaker with an unchanged
+delay contributes zero even inside a bin. A true gain outside the
+interval can add its distance to the interval (`regret_le`).
+The interval itself is a forecast with no coverage probability asserted.
+
+`unique` locates the completed report round between handovers using the
+capture counter. Looking only for a new switch frame would miss every
+rejection. `implemented` proves the resulting levels, previous levels,
+switch frame and evidence update from the live sender step.
+`live_regret` compares that schedule against either action on the
+forecast interval. `allowance_le_width` applies the half-width bound
+with a zero charge when there is no review.
+`between_eq` isolates this choice inside `betweenLoss`. A competing policy
+can keep the same effective action or send the opposite schedule on
+the gated sync packets at a review. It must be admissible on every
+input. Later choices are reoptimized.
+
+For each pair of continuations, z is the conditional expected saving
+in clipped stream cost given the sender's two retained states. Let a be
+the smaller forecast regret per speaker, capped at the nominal silence
+price and scaled by the allocated exposure. It vanishes outside a
+review. `pair_bounds` charges the positive part of z − a and credits the
+negative part of z on the same pair before optimizing. The unpaid part
+of the paired price is at most E[a]. `between_bounds` preserves both
+outside terms of the Bellman comparison. `horizon` and
+`excess_le_revision` carry the resulting price to the full-prior
+comparison with every admissible competitor.
+
+A completed round uses at least one round duration of captured audio,
+including when the command stays put. With exposure α divided by the
+maximum number of rounds, `risk_uniform` bounds the sum of E[a] by
+α times the miss weight times the nominal sample rate at every horizon.
+The posterior correction changes with α. Setting α to zero puts the
+whole cost back in that correction. Its size, and the gap to the best
+streaming policy, remain open.
+
+##### Eight profiles on the same eight draws
+
+Use the command below with each profile and seeds 0–7. These 64
+replays share eight stochastic histories. The sender reconsidered 17
+proposals and held six times on five replays. Against commit
+`348af9a`, the number of silent slots and extra skips stayed unchanged
+on every replay. Weighted loss declined on three and stayed unchanged
+to six decimals on 61. The eight cold starts on seed 0, run with
+`--warm 0`, had no such reviews.
+
+| Profile and seed | Loss before | Loss after | RMS separation before (ms) | RMS separation after (ms) |
+|---|---:|---:|---:|---:|
+| Live 6 | 441.050 | 417.412 | 1.242 | 1.208 |
+| Smooth 6 | 441.170 | 417.789 | 1.254 | 1.239 |
+| LipSync 0 | 10,677.563 | 10,676.723 | 0.442 | 0.457 |
+
+Pooling the warm output counts gives 1,919,158 silent slots out of
+73,727,736 (2.603%), plus 32,941 extra skips. In 1,896,143 of the
+silent slots the candidate positions lacked audio. This can reflect
+late capture, insufficient buffering or delayed delivery. The local
+`SlotChoice` check found a zero-miss play at 849 silent slots with
+the state held fixed. These checks say little about a controller that
+starts building its buffer earlier. They are diagnostics of the sampled
+histories, with no independence assumption or population guarantee.
+
+##### What changed on HiFi seed 47
+
+Run the native simulator from the repository root.
+
+```sh
+lean/.lake/build/bin/unified-eval --proof-prior --profile HiFi --seed 47 \
+  --runs 1 --warm 40 --history 0 --seconds 12 --drain 3 --windows --trace-levels
+```
+
+At 40.044900 seconds the sender considered raising both delays from
+492.254 to 500 ms. The previous deadline search used the
+480.2 ms delivery estimate for the existing 492.254 ms delay. The new comparison gave group savings
+between −75.98 and +10.86 per second. The worst regret of holding
+was 10.86, against 75.98 for refilling. The sender held the delay
+at both reviews in the scoring window.
+
+| Measurement | Before the review rule (`348af9a`) | With the rule |
+|---|---:|---:|
+| Silent samples across both speakers | 248 | 0 |
+| Extra skipped frames | 0 | 0 |
+| RMS separation (ms) | 0.084 | 0.192 |
+| Mean played latency (ms) | 498.798 | 492.288 |
+| Weighted synchronization | 0.089 | 0.459 |
+| Weighted latency | 4.988 | 4.923 |
+| Weighted tracking | 22.176 | 21.567 |
+| Weighted roughness | 0.001 | 0.001 |
+| Weighted misses | 10.333 | 0 |
+| Total loss per speaker-second | 37.587 | 26.950 |
+
+The weighted rows are per speaker-second, rounded individually.
+The change removes a timing rejection with audio already in the
+cache. It also increases synchronization error on this draw.
+
+Across HiFi seeds 0–63, the two holds on seed 47 were the only
+changes to scored playback. Compared with the
+[previous HiFi sweep](#playback-opportunities-on-the-warmed-hifi-draws),
+the count of draws with silence fell from 11 to 10. Silent outputs
+fell from 84,228 to 83,980 out of 73,727,991 (0.11391% after the
+change). The 63 extra skips remain. Seed 0 alone still accounts
+for 77,238 silent slots. These 64 draws include the first eight
+HiFi runs above. They give no unconditional bound on missed samples.
 
 #### Higher deadlines during a descent
 
@@ -9310,6 +9442,8 @@ fixed charge. This tilted draw gives no estimate of failure frequency.
 
 #### Playback opportunities on the warmed HiFi draws
 
+These tables record the controller before the
+[fractional delay review](#holding-a-delay-between-two-grid-points).
 The [warmed HiFi run](#paying-for-clock-error-with-playback-on-the-same-route)
 uses a 12-second score window after 40 seconds of warm-up. Counts pool
 both speakers. Each silent slot costs one miss, and extra source skips

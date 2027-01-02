@@ -2123,9 +2123,85 @@ def probeDecision [DecidableEq H] (cfg : AlgConfig H R K)
     (wasKnown : Bool) : Bool :=
   !wasKnown && (decide (0 < capCount) && (levels.isEmpty && speakerEdgesKnown cfg edges))
 
-/-- Coordinated frame-boundary level update at the sender: sets `prevLevels := st.levels`,
-`levels := newLevels`, and `switchFrame := st.capCount * cfg.capBlock` (respecting
-`levelSwitchCooldown` so no active frame ever spans two level switches). -/
+/-- Synchronization cost of a delay vector around one common anchor. -/
+def syncAt (p : DerivedParams K) (lv : Fin R → K) (a : K) : K :=
+  (List.finRange R).foldl (fun total r =>
+    let d := sSub (lv r) a
+    sAdd total (sMul p.weights.sync (sMul d d))) s0
+
+/-- The actual command need not lie on the grid. The unnormalized variance
+prices the change in spread when restoring the fractional delays. -/
+def levelMean (lv : Fin R → K) : K :=
+  if R = 0 then s0 else
+    sDiv ((List.finRange R).foldl (fun total r => sAdd total (lv r)) s0) (AlgScalar.ofNat R)
+
+def levelSpread (p : DerivedParams K) (lv : Fin R → K) : K :=
+  syncAt p lv (levelMean lv)
+
+/-- Extra latency and tracking price when the downward limit raises a level.
+Keep the sign of the tracking change, including moves toward the target. -/
+def floorPrice (p : DerivedParams K) (target raw chosen : K) : K :=
+  sMul (sSub chosen raw) (sAdd p.weights.latency
+    (sMul p.weights.tracking (sSub (sAdd chosen raw) (sAdd target target))))
+
+/-- Range of net miss prices for a deadline inside a delivery bin.
+Use the actual timing credit at both ends. A sampled grid point has
+no bin uncertainty. The endpoints describe the forecast only. -/
+def deadlineBand (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (row : List K) (target x : K) : K × K :=
+  let g := max 1 p.knobs.latGrid
+  let j := gridFloorIdx g p.knobs.maxLat x
+  let a := row.getD j s1
+  let b := if AlgScalar.lt (gridPoint g p.knobs.maxLat j) x then
+      row.getD (min g (j + 1)) s1 else a
+  let price := sMul (forecastMissPrice cfg p) (missPriceShare cfg p target x)
+  let left := sMul price a
+  let right := sMul price b
+  (sMin left right, sMax left right)
+
+/-- A rise from inside a bin may earn only part of its delivery
+benefit. Reconsider the whole coordinated proposal in that case. -/
+def reviewNeeded (p : DerivedParams K) (prev next : List (Fin R × K)) : Bool :=
+  (List.finRange R).foldl (fun found r =>
+    let x := assocGet prev r s0
+    found || (AlgScalar.lt (gridSnap p x) x && AlgScalar.lt x (assocGet next r s0))) false
+
+/-- Forecast savings from switching instead of keeping the actual
+schedule. Equal deadlines share one forecast, so their uncertainty
+cancels. Spread, timing and the transition use continuous commands. -/
+def reviewBand [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (tgt : K)
+    (rounds : List (List (Fin R × AlgSpeakerStats K)))
+    (prev next : List (Fin R × K)) : K × K :=
+  let old := fun r => assocGet prev r s0
+  let new := fun r => assocGet next r s0
+  let base := sSub (sSub (levelSpread p old) (levelSpread p new)) (motionPrice cfg p prev new)
+  (List.finRange R).foldl (fun cost r =>
+    let x := old r
+    let y := new r
+    if AlgScalar.lt x y || AlgScalar.lt y x then
+      let stats := sumWindowStats p.knobs.latGrid
+        (rounds.map fun rnd => assocGet rnd r (AlgSpeakerStats.empty p.knobs.latGrid))
+      let row := speakerMissRisk cfg p edges r stats
+      let a := deadlineBand cfg p row tgt x
+      let b := deadlineBand cfg p row tgt y
+      let extra := floorPrice p tgt x y
+      (sAdd cost.1 (sSub (sSub a.1 b.2) extra), sAdd cost.2 (sSub (sSub a.2 b.1) extra))
+    else cost) (base,base)
+
+/-- Compare the two worst regrets. Ties preserve the current schedule. -/
+def preferRevision (gain : K × K) : Bool :=
+  AlgScalar.lt (sMax s0 (sNeg gain.1)) (sMax s0 gain.2)
+
+def acceptRevision [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (tgt : K)
+    (rounds : List (List (Fin R × AlgSpeakerStats K)))
+    (prev next : List (Fin R × K)) : Bool :=
+  !reviewNeeded p prev next || preferRevision (reviewBand cfg p edges tgt rounds prev next)
+
+/-- Apply a coordinated schedule at a capture boundary after both the
+cooldown and the price comparison permit it. On a hold preserve both
+schedules and the boundary, so no active frame spans two switches. -/
 def updateSenderLevels [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (st : AlgState H R K) (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
     (rounds : List (List (Fin R × AlgSpeakerStats K))) :
@@ -2137,7 +2213,9 @@ def updateSenderLevels [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParam
     (lv, lv, 0)
   else if st.switchFrame + swCool ≤ nextFrame then
     let lv := computeLevelList cfg p edges tgtLat rounds st.levels
-    (st.levels, lv, nextFrame)
+    if acceptRevision cfg p edges tgtLat rounds st.levels lv then
+      (st.levels, lv, nextFrame)
+    else (st.prevLevels, st.levels, st.switchFrame)
   else
     (st.prevLevels, st.levels, st.switchFrame)
 

@@ -1706,6 +1706,21 @@ deadlines. Raising the delay requires building a larger buffer.
 The sender compares the predicted gain with the estimated cost
 of that transition. It limits how fast the buffer can drain.
 
+After a gradual reduction, a speaker's delay can lie between two
+deadlines in its delivery table. Before increasing such a delay, the
+sender also prices keeping the **actual delay**. It uses both neighboring
+delivery estimates and prices timing and movement at the unrounded
+delays for the whole group. It chooses the smaller worst-case regret
+over this forecast interval. A tie keeps the old schedule. Either way the new reports
+enter the next estimate.
+
+In `--trace-levels`, `reviewLow` and `reviewHigh` give the forecast
+savings from that increase in weighted cost per second across the
+group. `reviewAccepted=false` leaves the switch frame unchanged.
+The [fractional delay bound](docs/theorems.md#holding-a-delay-between-two-grid-points)
+separates the uncertainty within a bin from the error in forecasting
+what the speakers will actually play.
+
 With `--windows --trace-levels`, the next packet tests one part of
 that prediction. `deliveryShift` tells you how much the benefit of
 switching would change if the model knew which deadlines the packet

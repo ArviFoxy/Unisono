@@ -1944,15 +1944,15 @@ private theorem measurable_coldSyncBlocked (cfg : AlgConfig H R ℝ) (p : Derive
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
 private theorem measurable_missShare (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (L : ℝ) {tgt : β → ℝ} (ht : Measurable tgt) :
-    Measurable fun x => missPriceShare cfg p (tgt x) L := by
-  have hlate : Measurable fun x : β => max 0 (L - tgt x) :=
-    measurable_const.max (measurable_const.sub ht)
+    {L tgt : β → ℝ} (hl : Measurable L) (ht : Measurable tgt) :
+    Measurable fun x => missPriceShare cfg p (tgt x) (L x) := by
+  have hlate : Measurable fun x : β => max 0 (L x - tgt x) :=
+    measurable_const.max (hl.sub ht)
   unfold missPriceShare
   dsimp only
   split
-  · exact measurable_const.max (measurable_const.sub ((measurable_const.add
-      (measurable_const.mul (hlate.mul hlate))).div measurable_const))
+  · exact measurable_const.max (measurable_const.sub (((measurable_const.mul
+      (measurable_const.max hl)).add (measurable_const.mul (hlate.mul hlate))).div measurable_const))
   · exact measurable_const
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
@@ -1967,7 +1967,7 @@ private theorem measurable_priceMisses (cfg : AlgConfig H R ℝ) (p : DerivedPar
   refine measurable_option_map ?_ (measurable_list_getElem?_const hr j)
   let L := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
   have hb : Measurable fun x : β × ℝ => missPriceShare cfg p (tgt x.1) L :=
-    measurable_missShare cfg p L (ht.comp measurable_fst)
+    measurable_missShare cfg p measurable_const (ht.comp measurable_fst)
   exact measurable_snd.mul hb
 
 private theorem measurable_coldMissRisk (p : DerivedParams ℝ) : Measurable (coldMissRisk p) := by
@@ -2746,7 +2746,7 @@ theorem measurable_timerEntry [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : De
     measurable_algState_g2.snd.snd.snd.snd.comp measurable_snd
   have hrows := (measurable_windowForecast cfg p he ht measurable_decisionHistory).1
   exact ⟨measurable_list_getD' (hrows r) measurable_const measurable_const,
-    measurable_missShare cfg p _ ht⟩
+    measurable_missShare cfg p measurable_const ht⟩
 
 /-- All three values can be computed from the same two retained
 states. Neither side has advance notice of delivery or a switch. -/
@@ -2849,6 +2849,100 @@ theorem measurable_bufferReview [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : 
       (timerGain cfg p x.1 x.2 (alt x)) :=
   (measurable_bufferReview_prices cfg p).1
 
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_deadlineBand (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {row : β → List ℝ} {target level : β → ℝ} (hr : Measurable row)
+    (ht : Measurable target) (hl : Measurable level) :
+    Measurable fun x => deadlineBand cfg p (row x) (target x) (level x) := by
+  let g := max 1 p.knobs.latGrid
+  have hj := measurable_gridFloorIdx g p.knobs.maxLat hl
+  have hlo := (Measurable.of_discrete (f := gridPoint g p.knobs.maxLat)).comp hj
+  have hi := (Measurable.of_discrete (f := fun j : ℕ => min g (j+1))).comp hj
+  have ha := measurable_list_getD' hr hj (measurable_const (a := (s1 : ℝ)))
+  have hb := measurable_cond' (measurable_sLt hlo hl)
+    (measurable_list_getD' hr hi (measurable_const (a := (s1 : ℝ)))) ha
+  have hp := (measurable_const (a := forecastMissPrice cfg p)).mul
+    (measurable_missShare cfg p hl ht)
+  exact ((hp.mul ha).min (hp.mul hb)).prodMk ((hp.mul ha).max (hp.mul hb))
+
+private theorem measurable_levelSpread (p : DerivedParams ℝ) {lv : β → Fin R → ℝ}
+    (hl : ∀ r, Measurable fun x => lv x r) :
+    Measurable fun x => levelSpread p (lv x) := by
+  have hm : Measurable fun x => levelMean (lv x) := by
+    unfold levelMean
+    split
+    · exact measurable_const
+    exact Measurable.div_const (measurable_list_foldl_const (List.finRange R)
+      (fun r => measurable_snd.add ((hl r).comp measurable_fst)) measurable_const) _
+  unfold levelSpread syncAt
+  refine measurable_list_foldl_const (List.finRange R) (fun r => ?_) measurable_const
+  have hd := (hl r).sub hm
+  exact measurable_snd.add (measurable_const.mul ((hd.mul hd).comp measurable_fst))
+
+private theorem measurable_reviewNeeded (p : DerivedParams ℝ)
+    {prev next : β → List (Fin R × ℝ)} (ho : Measurable prev) (hn : Measurable next) :
+    Measurable fun x => reviewNeeded p (prev x) (next x) := by
+  unfold reviewNeeded
+  refine measurable_list_foldl_const (List.finRange R) (fun r => ?_) measurable_const
+  let g := max 1 p.knobs.latGrid
+  have hx := measurable_assocGet ho (measurable_const (a := r)) (measurable_const (a := (0:ℝ)))
+  have hy := measurable_assocGet hn (measurable_const (a := r)) (measurable_const (a := (0:ℝ)))
+  have hs := (Measurable.of_discrete (f := gridPoint g p.knobs.maxLat)).comp
+    (measurable_gridFloorIdx g p.knobs.maxLat hx)
+  exact measurable_bool_or measurable_snd
+    ((measurable_bool_and (measurable_sLt hs hx) (measurable_sLt hx hy)).comp measurable_fst)
+
+theorem measurable_reviewBand [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {prev next : β → List (Fin R × ℝ)} {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
+    {rounds : β → List (List (Fin R × AlgSpeakerStats ℝ))}
+    (hed : Measurable edges) (ht : Measurable tgt) (hr : Measurable rounds)
+    (ho : Measurable prev) (hn : Measurable next) :
+    Measurable fun x => reviewBand cfg p (edges x) (tgt x) (rounds x) (prev x) (next x) := by
+  have hx (r : Fin R) : Measurable fun x => assocGet (prev x) r (0:ℝ) :=
+    measurable_assocGet ho measurable_const measurable_const
+  have hy (r : Fin R) : Measurable fun x => assocGet (next x) r (0:ℝ) :=
+    measurable_assocGet hn measurable_const measurable_const
+  have hb := ((measurable_levelSpread p hx).sub (measurable_levelSpread p hy)).sub
+    (measurable_motionPrice cfg p ho hy)
+  unfold reviewBand
+  dsimp only
+  refine measurable_list_foldl_const (List.finRange R) (fun r => ?_) (hb.prodMk hb)
+  have hm := measurable_bool_or (measurable_sLt (hx r) (hy r)) (measurable_sLt (hy r) (hx r))
+  have hrow : Measurable fun x => speakerMissRisk cfg p (edges x) r
+      (sumWindowStats p.knobs.latGrid ((rounds x).map fun rnd =>
+        assocGet rnd r (AlgSpeakerStats.empty p.knobs.latGrid))) :=
+    measurable_speakerMissRisk cfg p r hed (measurable_sumWindowStats p.knobs.latGrid
+      (measurable_list_map' (measurable_assocGet measurable_snd (measurable_const (a := r))
+        (measurable_const (a := AlgSpeakerStats.empty p.knobs.latGrid))) hr))
+  have ha := measurable_deadlineBand cfg p hrow ht (hx r)
+  have hz := measurable_deadlineBand cfg p hrow ht (hy r)
+  have he : Measurable fun x => floorPrice p (tgt x) (assocGet (prev x) r 0)
+      (assocGet (next x) r 0) :=
+    ((hy r).sub (hx r)).mul (measurable_const.add
+      (measurable_const.mul (((hy r).add (hx r)).sub (ht.add ht))))
+  exact measurable_cond' (hm.comp measurable_fst)
+    ((measurable_snd.fst.add (((ha.fst.sub hz.snd).sub he).comp measurable_fst)).prodMk
+      (measurable_snd.snd.add (((ha.snd.sub hz.fst).sub he).comp measurable_fst))) measurable_snd
+
+/-- The sender can recover both the review trigger and its prices from
+the timer input and the refreshed, bounded report history. -/
+theorem measurable_reviewInputs [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    Measurable fun u : AlgState H R ℝ × AlgState H R ℝ =>
+      let s := u.1
+      let rounds := u.2.roundHist
+      let offer := computeLevelList cfg p s.edges s.lastTarget rounds s.levels
+      (reviewNeeded p s.levels offer, reviewBand cfg p s.edges s.lastTarget rounds s.levels offer) := by
+  have he : Measurable fun u : AlgState H R ℝ × AlgState H R ℝ => u.1.edges :=
+    measurable_algState_g1.snd.snd.snd.fst.comp measurable_fst
+  have ht : Measurable fun u : AlgState H R ℝ × AlgState H R ℝ => u.1.lastTarget :=
+    measurable_algState_g2.snd.snd.snd.snd.comp measurable_fst
+  have ho : Measurable fun u : AlgState H R ℝ × AlgState H R ℝ => u.1.levels :=
+    measurable_algState_g5.snd.snd.fst.comp measurable_fst
+  have hr : Measurable fun u : AlgState H R ℝ × AlgState H R ℝ => u.2.roundHist :=
+    measurable_algState_g5.snd.fst.comp measurable_snd
+  have hn := measurable_computeLevelList cfg p he ht hr ho
+  exact (measurable_reviewNeeded p ho hn).prodMk (measurable_reviewBand cfg p he ht hr ho hn)
+
 private theorem measurable_updateSenderLevels [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {st : β → AlgState H R ℝ} {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
     {rounds : β → List (List (Fin R × AlgSpeakerStats ℝ))}
@@ -2874,7 +2968,12 @@ private theorem measurable_updateSenderLevels [WorldPrior ℝ] (cfg : AlgConfig 
       ((Measurable.of_discrete (f := fun n : ℕ => n + levelSwitchCooldown cfg p.knobs)).comp hsw)
       hnf
   refine measurable_cond' hemp (hcomp.prodMk (hcomp.prodMk (measurable_const (a := 0)))) ?_
-  exact Measurable.ite hcool (hlv.prodMk (hcomp.prodMk hnf)) (hplv.prodMk (hlv.prodMk hsw))
+  have hold := hplv.prodMk (hlv.prodMk hsw)
+  have hb := measurable_reviewBand cfg p hed ht hr hlv hcomp
+  have ha := measurable_bool_or (measurable_bool_not (measurable_reviewNeeded p hlv hcomp))
+    (measurable_sLt ((measurable_const (a := (0:ℝ))).max hb.fst.neg)
+      ((measurable_const (a := (0:ℝ))).max hb.snd))
+  exact Measurable.ite hcool (measurable_cond' ha (hlv.prodMk (hcomp.prodMk hnf)) hold) hold
 
 private theorem measurable_candPlayableK (la : ℕ)
     {held : β → List (ℕ × ℕ)} {x : β → ℝ} (hh : Measurable held) (hx : Measurable x) :

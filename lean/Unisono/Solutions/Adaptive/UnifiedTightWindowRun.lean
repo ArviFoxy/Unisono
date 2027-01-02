@@ -40,7 +40,7 @@ private theorem update_levels [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : De
   split_ifs with hi hc
   · exact Or.inr ⟨rfl, Or.inl ⟨hi,rfl⟩⟩
   · exact Or.inr ⟨rfl, Or.inr hc⟩
-  · exact Or.inl ⟨rfl, rfl⟩
+  all_goals exact Or.inl ⟨rfl, rfl⟩
 
 private def SenderStep [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (s t : AlgState H R ℝ) : Prop :=
   LevelUpdate cfg p s t.edges t.lastTarget (decisionHistory s t) t.levels t.switchFrame

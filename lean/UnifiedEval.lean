@@ -5556,6 +5556,20 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
             params.knobs.ermRoundDur ≤ (st.epochCap-states[h].epochCap).toFloat*cfg.blockDur do
           throw "A sender round closed without its capture budget"
         epochs := pushBounded (max 1 params.knobs.ermWindow + 1) st.epochCap epochs
+        let old := states[h]
+        if traceLevels && !old.levels.isEmpty &&
+            old.switchFrame + levelSwitchCooldown cfg params.knobs ≤ old.capCount * cfg.capBlock then
+          let offer := computeLevelList cfg params st.edges st.lastTarget st.roundHist old.levels
+          if reviewNeeded params old.levels offer then
+            let band := reviewBand cfg params st.edges st.lastTarget st.roundHist old.levels offer
+            let take := preferRevision band
+            unless band.1 ≤ band.2 && take == committed old st &&
+                (if take then st.levels == offer else
+                  st.levels == old.levels && st.prevLevels == old.prevLevels &&
+                    st.switchFrame == old.switchFrame) do
+              throw "Fractional deadline review disagrees with the issued schedule"
+            decisions := decisions.push (s!"t={t} reviewLow={band.1} reviewHigh={band.2} " ++
+              s!"reviewAccepted={take} heldLevels={old.levels} offeredLevels={offer}")
       if committed states[h] st then
         -- Compare with the most recent capture only after stepHost has acted.
         -- Lost blocks do not reveal their targets to the controller.
@@ -9247,6 +9261,21 @@ private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPar
     "take the best affordable intermediate deadline when the full step costs too much"
   check (cheapestCap 3 (fun j => if j == 1 || j == 2 then (0 : Float) else 1) == (1,0))
     "equal prices keep the earliest cap"
+  -- A half-bin deadline gets exactly 3/8 latency credit. The price
+  -- range is [1/2, 1] times 5/8. At the endpoint only 1/2 remains.
+  check (deadlineBand cfg pair partialRisk 0 (1/2) == (5/16,5/8) &&
+    deadlineBand cfg pair partialRisk 0 1 == (1/8,1/8) &&
+    !preferRevision ((-2,1) : Float × Float) && !preferRevision ((-1,1) : Float × Float) &&
+    preferRevision ((-1,2) : Float × Float))
+    "fractional prices use both sides, with exact timing credit and a strict regret comparison"
+  let held : List (Fin 2 × Float) := [(0,once),(1,once)]
+  let full : List (Fin 2 × Float) := [(0,top),(1,top)]
+  let reports := [[(0,onTime),(1,onTime)]]
+  check (reviewNeeded drain held full && !reviewNeeded drain full held &&
+    !acceptRevision localCfg drain [] 0 reports held full &&
+    acceptRevision localCfg drain [] 0 reports full held &&
+    reviewBand localCfg drain [] 0 reports held held == (0,0))
+    "a costly refill with no delivery gain keeps the fractional command and allows descent"
   let descend (x : Float) := chooseLevelsHystList localCfg drain [] 0 (fun _ => onTime) [(0,x),(1,0)]
   check (descend top == [once,0] && descend once == [twice,0] &&
     descend (gridSnap gate once) != descend once)

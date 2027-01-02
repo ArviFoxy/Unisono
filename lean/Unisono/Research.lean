@@ -6,6 +6,7 @@ public import Unisono.Bellman.Opening
 public import Unisono.Bellman.RttEstimate
 public import Unisono.Bellman.RoundService
 public import Unisono.Bellman.Higher
+public import Unisono.Bellman.Revision
 public import Unisono.Bellman.HostPause
 public import Unisono.Bellman.Switch
 public import Unisono.Bellman.Transit

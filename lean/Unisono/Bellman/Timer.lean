@@ -80,7 +80,7 @@ private theorem step_epoch (g : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     · left
       exact ⟨rfl,rfl⟩
 
-private theorem epoch (p : UnifiedSpace H R) (i : ℕ) :
+theorem epoch (p : UnifiedSpace H R) (i : ℕ) :
     let s := (sender) p i
     let t := (sender) p (i+1)
     let v := fun j => ((S).states ((W) p) la j).views dep.sender
@@ -166,6 +166,22 @@ private theorem cap_rise {s t : AlgState H R ℝ} (h : timerCommitted s t) :
 
 /-- In the open interval between two handovers the capture counter
 is fixed. The first rollover uses all of it. No second one can occur. -/
+theorem round_separation {b j i : ℕ} {p : UnifiedSpace H R}
+    (hl : (Handover) p b < j) (hu : i < (Handover) p (b+1))
+    (hr : ((sender) p j).epochCap < ((sender) p (j+1)).epochCap)
+    (hc : ((sender) p i).epochCap < ((sender) p (i+1)).epochCap) (hlt : j < i) : False := by
+  rcases epoch dep la c (kn := kn) p j with ⟨h,_⟩ | ⟨_,_,he,_⟩
+  · exact hr.ne h.symm
+  have hcap : ((sender) p ((Handover) p b + 1)).capCount = b+1 :=
+    (freshAudioLogInv_run dep la c kn p la _).1.trans (handover_facts dep la c hk p b).2.1
+  have lo := (capture_mono dep la c (kn := kn) p hl).trans
+    (he.ge.trans (epoch_mono dep la c (kn := kn) p hlt))
+  have hi := (capture_mono dep la c (kn := kn) p hu.le).trans
+    (capture_at dep la c hk p (b+1)).le
+  rcases epoch dep la c (kn := kn) p i with ⟨h,_⟩ | ⟨_,hh,_⟩
+  · exact hc.ne h.symm
+  exact hh.not_ge (hi.trans (hcap.ge.trans lo))
+
 theorem cut_unique {b i : ℕ} {p : UnifiedSpace H R}
     (hl : (Handover) p b < i) (hu : i < (Handover) p (b+1))
     (hc : timerCommitted ((sender) p i) ((sender) p (i+1))) :
@@ -174,17 +190,7 @@ theorem cut_unique {b i : ℕ} {p : UnifiedSpace H R}
   by_contra hne
   have hlt := lt_of_le_of_ne hle hne
   have hr := cap_rise (cut_committed dep la c hk (b := b) (p := p) (hlt.trans hu))
-  rcases epoch dep la c (kn := kn) p ((J) b p) with ⟨h,_⟩ | ⟨_,_,he,_⟩
-  · exact hr.ne h.symm
-  have hcap : ((sender) p ((Handover) p b + 1)).capCount = b+1 :=
-    (freshAudioLogInv_run dep la c kn p la _).1.trans (handover_facts dep la c hk p b).2.1
-  have lo := (capture_mono dep la c (kn := kn) p (cut_mem dep la c hk b p).1).trans
-    (he.ge.trans (epoch_mono dep la c (kn := kn) p hlt))
-  have hi := (capture_mono dep la c (kn := kn) p hu.le).trans
-    (capture_at dep la c hk p (b+1)).le
-  rcases epoch dep la c (kn := kn) p i with ⟨h,_⟩ | ⟨_,hh,_⟩
-  · exact (cap_rise hc).ne h.symm
-  exact hh.not_ge (hi.trans (hcap.ge.trans lo))
+  exact round_separation dep la c hk (cut_mem dep la c hk b p).1 hu hr (cap_rise hc) hlt
 
 private def elapsed (s : AlgState H R ℝ) : ℝ :=
   (min s.epochCap s.capCount : ℕ) * (cfg).blockDur
@@ -200,17 +206,26 @@ private theorem elapsed_mono (p : UnifiedSpace H R) :
     (min_le_min (epoch_mono dep la c (kn := kn) p h)
       (capture_mono dep la c (kn := kn) p h))) (block_nonneg dep)
 
+/-- Price a completed round even when the sender keeps the old
+schedule and switch frame. Count at most once per handover. -/
+def rolled (b : ℕ) (p : UnifiedSpace H R) : Prop :=
+  ∃ i, (Handover) p b < i ∧ i < (Handover) p (b+1) ∧
+    ((sender) p i).epochCap < ((sender) p (i+1)).epochCap
+
+theorem active_rolled {b : ℕ} {p : UnifiedSpace H R} (ha : active dep la c hk b p) :
+    rolled dep la c hk b p :=
+  ⟨_, (cut_mem dep la c hk b p).1, ha, cap_rise (cut_committed dep la c hk ha)⟩
+
 private theorem elapsed_step (b : ℕ) (p : UnifiedSpace H R) :
     let f := fun j => elapsed dep ((sender) p ((Handover) p j))
-    (if active dep la c hk b p then kn.ermRoundDur else 0) ≤ f (b+1) - f b := by
+    (if rolled dep la c hk b p then kn.ermRoundDur else 0) ≤ f (b+1) - f b := by
   intro f
   have hm := elapsed_mono dep la c (kn := kn) p
   split
   next ha =>
-    have hc := cap_rise (cut_committed dep la c hk ha)
-    have hj : (J) b p + 1 ≤ (Handover) p (b+1) := ha
-    refine le_trans ?_ (sub_le_sub (hm hj) (hm (cut_mem dep la c hk b p).1.le))
-    rcases epoch dep la c (kn := kn) p ((J) b p) with ⟨he,_⟩ | ⟨_,hl,he,hd,_⟩
+    obtain ⟨i,hlo,hhi,hc⟩ := ha
+    refine le_trans ?_ (sub_le_sub (hm (Nat.succ_le_of_lt hhi)) (hm hlo.le))
+    rcases epoch dep la c (kn := kn) p i with ⟨he,_⟩ | ⟨_,hl,he,hd,_⟩
     · exact (hc.ne he.symm).elim
     refine le_trans hd (le_of_eq ?_)
     dsimp only [elapsed]
@@ -220,8 +235,8 @@ private theorem elapsed_step (b : ℕ) (p : UnifiedSpace H R) :
 
 /-- Total exposure across the first B handovers is limited by actual
 captured audio. A dropped block still consumes one capture interval. -/
-theorem active_time (p : UnifiedSpace H R) (B : ℕ) :
-    (∑ b ∈ range B, if active dep la c hk b p then kn.ermRoundDur else 0) ≤
+theorem rolled_time (p : UnifiedSpace H R) (B : ℕ) :
+    (∑ b ∈ range B, if rolled dep la c hk b p then kn.ermRoundDur else 0) ≤
       B * (cfg).blockDur := by
   let f := fun j => elapsed dep ((sender) p ((Handover) p j))
   refine (sum_le_sum (s := range B) fun b _ => elapsed_step dep la c hk b p).trans ?_
@@ -230,6 +245,15 @@ theorem active_time (p : UnifiedSpace H R) (B : ℕ) :
   refine (sub_le_self _ (mul_nonneg (Nat.cast_nonneg _) (block_nonneg dep))).trans ?_
   exact mul_le_mul_of_nonneg_right (Nat.cast_le.mpr
     ((min_le_right ..).trans (capture_at dep la c hk p B).le)) (block_nonneg dep)
+
+theorem active_time (p : UnifiedSpace H R) (B : ℕ) :
+    (∑ b ∈ range B, if active dep la c hk b p then kn.ermRoundDur else 0) ≤
+      B * (cfg).blockDur := by
+  refine le_trans (sum_le_sum fun b _ => ?_) (rolled_time dep la c hk p B)
+  split
+  next ha => rw [ite_eq_left (active_rolled dep la c hk ha)]
+  split
+  exacts [hk.ermRoundDur_pos.le, le_rfl]
 
 /-- A numbered epoch can be selected at most once, even though the
 corresponding handover depends on the realized trajectory. -/
@@ -838,15 +862,17 @@ theorem charge_le_committed (exposure : ℝ≥0) :
   exact le_iInf fun _ => le_iInf fun h =>
     BufferValue.floor_le_combined dep la c hk L n h.1.1.1
 
+omit [Fintype H] in
 /-- A pairwise lower price and its uniform allowance survive the
 optimization over both sets of continuations. Optimize after averaging. -/
-theorem menu_envelope (bill : Policy dep la c kn → Policy dep la c kn → ℝ≥0∞)
+theorem policy_envelope (keep off : Policy dep la c kn → Prop)
+    (bill : Policy dep la c kn → Policy dep la c kn → ℝ≥0∞)
     (slack : ℝ≥0∞)
     (h : ∀ π τ, price dep la c L n π.val - price dep la c L n τ.val ∈
       Set.Icc (bill π τ) (bill π τ + slack)) :
-    let t := ⨆ τ, ⨆ _ : (M) τ, ⨅ π, ⨅ _ : (F) π, bill π τ
-    loss dep la c hk b L n ∈ Set.Icc t (t + slack) := by
-  dsimp only [loss,fullValue]
+    let t := ⨆ τ, ⨆ _ : off τ, ⨅ π, ⨅ _ : keep π, bill π τ
+    (V) keep - (V) off ∈ Set.Icc t (t + slack) := by
+  dsimp only [fullValue]
   rw [Set.mem_Icc]
   simp only [ENNReal.sub_iInf]
   have ht (τ : Policy dep la c kn) : price dep la c L n τ.val ≠ ⊤ :=
@@ -859,6 +885,14 @@ theorem menu_envelope (bill : Policy dep la c kn → Policy dep la c kn → ℝ�
   refine le_trans ?_ (add_le_add (le_iSup_of_le τ (le_iSup_of_le ha le_rfl)) le_rfl)
   simp_rw [← iInf_sub_finite _ (ht τ),ENNReal.iInf_add]
   exact iInf_mono fun π => iInf_mono fun _ => (h π τ).2
+
+theorem menu_envelope (bill : Policy dep la c kn → Policy dep la c kn → ℝ≥0∞)
+    (slack : ℝ≥0∞)
+    (h : ∀ π τ, price dep la c L n π.val - price dep la c L n τ.val ∈
+      Set.Icc (bill π τ) (bill π τ + slack)) :
+    let t := ⨆ τ, ⨆ _ : (M) τ, ⨅ π, ⨅ _ : (F) π, bill π τ
+    loss dep la c hk b L n ∈ Set.Icc t (t + slack) :=
+  policy_envelope dep la c L n (F) (M) bill slack h
 
 private theorem optimize (off : Policy dep la c kn → Prop)
     (bill : Policy dep la c kn → Policy dep la c kn → ℝ≥0∞) (slack : ℝ≥0∞)
@@ -992,15 +1026,15 @@ include hk in
 private theorem rounds_nonneg (B : ℕ) : 0 ≤ rounds dep kn B :=
   div_nonneg (mul_nonneg (Nat.cast_nonneg _) (block_nonneg dep)) hk.ermRoundDur_pos.le
 
-private theorem sum_bounded (p : UnifiedSpace H R) (B : ℕ) (e : ℝ≥0)
+theorem sum_rolled (p : UnifiedSpace H R) (B : ℕ) (e : ℝ≥0)
     {price : ℝ} (hp : 0 ≤ price) (w : ℕ → ℝ)
-    (hw : ∀ j, w j ≤ if active dep la c hk j p then e * price else 0) :
+    (hw : ∀ j, w j ≤ if rolled dep la c hk j p then e * price else 0) :
     ∑ j ∈ range B, w j ≤ rounds dep kn B * (e * price) := by
   let d := kn.ermRoundDur
   let x := (e : ℝ) * price
   have hx := mul_nonneg e.coe_nonneg hp
   have hd : 0 < d := hk.ermRoundDur_pos
-  have h := mul_le_mul_of_nonneg_right (active_time dep la c hk p B)
+  have h := mul_le_mul_of_nonneg_right (rolled_time dep la c hk p B)
     (div_nonneg hx hd.le)
   have eq (y : ℝ) : y * (x / d) = (y / d) * x := by ring
   rw [sum_mul, eq] at h
@@ -1010,6 +1044,16 @@ private theorem sum_bounded (p : UnifiedSpace H R) (B : ℕ) (e : ℝ≥0)
   split
   · rw [mul_div_cancel₀ _ hd.ne']
   · rw [zero_mul]
+
+private theorem sum_bounded (p : UnifiedSpace H R) (B : ℕ) (e : ℝ≥0)
+    {price : ℝ} (hp : 0 ≤ price) (w : ℕ → ℝ)
+    (hw : ∀ j, w j ≤ if active dep la c hk j p then e * price else 0) :
+    ∑ j ∈ range B, w j ≤ rounds dep kn B * (e * price) := by
+  refine sum_rolled dep la c hk p B e hp w fun j => (hw j).trans ?_
+  split
+  next ha => rw [ite_eq_left (active_rolled dep la c hk ha)]
+  split
+  exacts [mul_nonneg e.coe_nonneg hp, le_rfl]
 
 private theorem allowance_sum (p : UnifiedSpace H R) (B : ℕ) (e : ℝ≥0) :
     ∑ j ∈ range B, allowance dep la c hk j e p ≤
@@ -1050,7 +1094,7 @@ def exposure (kn : TightKnobs ℝ) (B : ℕ) (α : ℝ≥0) : ℝ≥0 :=
 
 omit [DecidableEq H] [Fintype H] pop in
 include hk in
-private theorem normalize (B : ℕ) (α : ℝ≥0) :
+theorem normalizeExposure (B : ℕ) (α : ℝ≥0) :
     ENNReal.ofReal (rounds dep kn B * (exposure dep kn B α * ((c.missed : ℝ) * dep.rate))) ≤
       α * c.missed * ENNReal.ofReal dep.rate := by
   have h := rounds_nonneg dep hk B
@@ -1067,7 +1111,7 @@ theorem risk_uniform (B : ℕ) (α : ℝ≥0) :
     ∑ j ∈ range B, risk dep la c hk j (exposure dep kn B α) ≤
       α * c.missed * ENNReal.ofReal dep.rate := by
   refine (risk_sum_le dep la c hk B _).trans ?_
-  exact normalize dep c hk B α
+  exact normalizeExposure dep c hk B α
 
 theorem exposed_sum (p : UnifiedSpace H R) (B : ℕ) (α : ℝ≥0)
     {price : ℝ} {err : ℕ → ℝ} (hu : 0 ≤ price)
@@ -2035,7 +2079,7 @@ theorem budget_uniform (B : ℕ) (β : ℝ≥0) :
     integral_nonneg fun p => (forecast_mem dep la c hk j e _ p).1
   unfold budget
   rw [← ENNReal.ofReal_sum_of_nonneg h0, ← integral_finsetSum _ hi]
-  refine le_trans ?_ (normalize dep c hk B β)
+  refine le_trans ?_ (normalizeExposure dep c hk B β)
   refine ENNReal.ofReal_le_ofReal ?_
   have h := integral_mono (integrable_finsetSum _ hi)
     (integrable_const (rounds dep kn B * (e * ((c.missed : ℝ) * dep.rate))))
