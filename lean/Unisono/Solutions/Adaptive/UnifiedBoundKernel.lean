@@ -354,6 +354,11 @@ def forcedMuteProbUpper (pi b : K) (pairs : Nat) : K :=
     if AlgScalar.le prior.rtt.slope s0 then q else
       sMax s0 (sSub (sMul q (sSub (sQ 2 1) q)) (rttDeviation pi b (sSub s1 q) pairs))
 
+/-- The directional amplitude and base RTT use the same Gaussian route draw.
+Tilting that draw moves the RTT cutoff in the opposite direction. -/
+def directionGate (gate tilt : K) : K :=
+  sMul gate (sExp (sNeg (sMul (sMul prior.rtt.slope prior.routeRtt) tilt)))
+
 /-- Weight admission by exp(α × one host score). Exponential tilting
 shifts this endpoint by its variance and its peer only by the shared
 variance, both times α. A decreasing RTT response admits either

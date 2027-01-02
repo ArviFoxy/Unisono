@@ -434,11 +434,12 @@ A pause that starts after a ping has left cannot delay its release.
 When the sending host and link queue are clear at transmission,
 [Lean checks three outgoing queues](docs/theorems.md#including-medium-and-shared-channel-storms)
 within one timer period. The reply and shared channel still use the
-whole attempt. At 48 kHz with the HiFi profile, using the latest
-half-window and pricing overlapping intervals reduces the
-[Float upper estimate](docs/theorems.md#which-probes-cover-playback)
-from 514,947 to **487,139 cost units/s**. Synchronization accounts
-for 486,580. Silence costs about 48,000 units/s. This remains a
+whole attempt. Route variation and base round trip share a random
+draw. Both the probe and packet bounds now keep the round-trip
+cutoff when integrating over that draw. At 48 kHz with the HiFi
+profile this reduces the [Float upper estimate](docs/theorems.md#which-probes-cover-playback)
+from 487,139 to **483,003 cost units/s**. Synchronization accounts
+for 482,445. Silence costs about 48,000 units/s. This remains a
 **coarse finiteness bound**. The separate
 [savings calculation](docs/theorems.md#shared-budget-for-a-clock-probe-and-its-reply)
 still needs bounds on foregone playback and excess clock error.
@@ -1107,15 +1108,15 @@ for every possible number of probes blocked by queues.
 
 At a 182.857 ms probe deadline, a 3.333 ms cutoff and two proof retries,
 the HiFi calculation uses 20 distinct trials on 22 candidate slots.
-At the same weights and proof settings the Float lower estimate
-rises from 18,387 to **23,450 fresh cached slots/s**. These
+Retaining the RTT cutoff for route variation raises the Float lower
+estimate from 23,450 to **23,855 fresh cached slots/s**. These
 slots have audio and a fresh clock. The receiver still needs a
 feasible position to use them.
 
-The **intermediate margin** against silence rises from +5,541 to
-**+10,604 cost units/s**. This includes source credit and scheduled
-synchronization. On the default six-pair HiFi grid, 153 of 280
-proof settings have a positive margin, up from 63. The proof
+The **intermediate margin** against silence rises from +10,604 to
+**+11,010 cost units/s**. This includes source credit and scheduled
+synchronization. On the default six-pair HiFi grid, 157 of 280
+proof settings have a positive margin, up from 153. The proof
 settings affect the analysis only.
 
 **Savings over silence are still unproved.** The cost of unused
@@ -1144,18 +1145,18 @@ plus the lower rate of that combined credit is at most the cost of silence.
 We still need a lower bound on sustained playback and an upper bound
 on the timing cost to establish savings by this route.
 
-The `joint budget` column at the 182.857 ms setting is **15,665 cost
+The `joint budget` column at the 182.857 ms setting is **16,070 cost
 units/s**. It must cover the full receiver clock charge and the remaining
 service cost, after credit. Using the per-speaker estimates in
-`playback timing` adds 6.73 units/s to that budget in HiFi.
-The +10,604 margin above pays part of the clock cost up front.
+`playback timing` adds 6.91 units/s to that budget in HiFi.
+The +11,010 margin above pays part of the clock cost up front.
 Comparing those two numbers alone cannot tell us which bound is
 better. Neither proves savings over silence.
 
 [`PathBalance`](docs/theorems.md#separating-propagation-from-excess-clock-error)
 splits off the propagation part of that receiver charge. At the
 same HiFi setting it reserves **1,297 units/s** for propagation,
-leaving **14,368 units/s** for service and excess clock error after
+leaving **14,774 units/s** for service and excess clock error after
 credit. The proof caps the credit spent on each distinct frame.
 We still need the long-run rate of the remaining charge to show
 savings over silence. The two budgets cover different costs.
@@ -1204,7 +1205,7 @@ a given draw. The controller still uses its original estimate.
 
 On the default proof grid all eight profiles have a positive
 `reading budget` somewhere. The largest HiFi allowance rose from
-16,166 to **22,438 units/s**. It must still cover the unpaid cost
+22,438 to **22,848 units/s**. It must still cover the unpaid cost
 after credit under the full prior. The earlier `joint budget`
 already paid latency and tracking up front, so the two columns
 cannot be compared on their own. The weight region and five

@@ -5925,25 +5925,29 @@ The native Lean evaluation with `--proof-prior --profile HiFi`
 at 48 kHz uses P = 7.5 seconds for playback. It shifts the capture
 anchor by 409,968 frames. The best single deadline is
 68.571 ms, with 43 attempts. Its route and delay
-allowances are 0.61367 and 0.08970. The sequence of deadlines
-reduces the upper estimate by 21,094.11 units/s relative to the single
-deadline. The per-speaker timing calculation saves another 6.73
-units/s. Synchronization still accounts for 486,580.21 units/s.
+allowances are 0.61367 and 0.07401. At the 2.143 ms RTT cutoff,
+the two-leg route contribution has a first-moment bound of 0.188 ms
+and a root-second-moment bound of 0.667 ms. Both include the
+probability of passing the cutoff. The sequence of deadlines saves
+16,747.93 units/s relative to the single deadline. Per-speaker timing
+saves another 6.91 units/s. Synchronization still accounts for
+482,444.96 units/s.
 
-The first U column uses `e44b33f`. The second uses the two fresh
-halves, the shorter playback history and the interval price at zero
-exposure. U and the comparator floor F are in cost units/s. S is
+The first U column uses `9c8755a`. The second retains the RTT event
+when computing directional variation and uses the ordered endpoint
+scores for route variation and jumps. The receiver and weights are
+unchanged. U and the comparator floor F are in cost units/s. S is
 the lower bound on the cost of silence. The ratios use the second U.
 
 | Profile | U before | U now | F | U/F | 2U/S |
 |---|---:|---:|---:|---:|---:|
 | Unit | 48,112.21 | 48,112.21 | 0.01566458 | 3,071,401.4 | 2.0057 |
-| HiFi | 514,946.93 | 487,138.75 | 0.2756456 | 1,767,264.9 | 20.3076 |
-| Live | 491,827.65 | 461,331.38 | 31.32914 | 14,725.3 | 19.2318 |
-| LipSync | 742,058.41 | 711,343.74 | 0.5248962 | 1,355,208.4 | 29.6541 |
-| Monitor | 583,572.67 | 558,548.82 | 751.0672 | 743.7 | 23.2845 |
-| Video | 42,390,289.01 | 42,314,778.29 | 3.343772 | 12,654,803.0 | 1,763.9975 |
-| Smooth | 491,835.80 | 461,339.53 | 31.32914 | 14,725.6 | 19.2321 |
+| HiFi | 487,138.75 | 483,003.33 | 0.2756456 | 1,752,262.3 | 20.1352 |
+| Live | 461,331.38 | 458,983.55 | 31.32914 | 14,650.4 | 19.1339 |
+| LipSync | 711,343.74 | 709,750.05 | 0.5248962 | 1,352,172.2 | 29.5877 |
+| Monitor | 558,548.82 | 557,239.75 | 751.0672 | 741.9 | 23.2299 |
+| Video | 42,314,778.29 | 42,310,892.92 | 3.343772 | 12,653,641.0 | 1,763.8356 |
+| Smooth | 461,339.53 | 458,991.70 | 31.32914 | 14,650.6 | 19.1342 |
 | Stage | 355,910.97 | 355,910.97 | 3697.559 | 96.3 | 14.8370 |
 
 For Stage, the playback deadlines do not improve on `timing U`.
@@ -6696,8 +6700,23 @@ per second is
 No separate one-way tail is needed.
 [`Transit.means`](../lean/Unisono/Bellman/Kernel.lean)
 computes Mⱼ from the interface, beacon, route, host jitter, link jitter
-and retry terms. Directional wander shares a latent variable with the
-round trip, so its bound conservatively integrates over all routes.
+and retry terms. Let Z be the shared standard normal route draw.
+Write base RTT as Q exp(u Z) and the directional amplitude as
+A exp(t Z). Here u is the RTT slope times the route loading, and
+t is the directional slope times its route loading. Q and A can
+depend on each other. The pair (Q, A) is independent of Z.
+
+For k = 1 or 2, completing the square in the density of Z gives
+
+    E[1{RTT ≤ B} (A exp(t Z))ᵏ]
+      = exp((k t)²/2) E[1{RTT ≤ B exp(−u k t)} Aᵏ].
+
+[`unified_route_moment_shift`](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncDelay.lean)
+proves this identity for every natural k. The sign of u t determines
+which way the cutoff moves. The same
+[`directionGate`](../lean/Unisono/Solutions/Adaptive/UnifiedBoundKernel.lean)
+computes it in the proof and the evaluator. Each side is an integral
+over the full prior, including the probability of admission.
 
 For a link term with slope α, let X and Y be the independent standard
 normal draws for the two hosts, and let σ be their private loading.
@@ -6715,8 +6734,9 @@ on the single-host moment with the cutoff. At zero tilt this is one.
 [`lintegral_orderedCut_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightRttOrder.lean)
 allows different coefficients in the delay and the cutoff.
 With decreasing RTT the proof retains both marginal bounds, since
-the two tests can favor the same direction. Directional wander uses
-the order probability for either sign because it has no cutoff.
+the two tests can favor the same direction. For the directional
+packet term the proof also retains the unconditional order bound,
+taking the smaller of the two estimates.
 
 For nonnegative RTT slope β, [`Transit.orderedMoment_bound`](../lean/Unisono/Bellman/TransitOrder.lean)
 also integrates the two tests together. Write b for the log cutoff
@@ -6810,9 +6830,11 @@ At the 7.5 ms fallback cutoff, the 48 kHz HiFi example with six CDF
 pairs gives a Float tail bound of 0.144545, down from 0.151216 with
 the minimum density in the box. The link and host jitter multipliers
 are 2.025129 and 1.417510. Integrating over directions and including
-the queue allowances gives D = 12,811.02 equivalent
-frames/s. The simulated miss count is a separate measurement on each
-replay.
+the queue allowances gives D = 12,657.19 equivalent frames/s, down
+from 12,811.02 at `9c8755a`. The route component of the mean delay
+allowance falls from 193.66 to 149.54 µs. D bounds the debit for
+original deliveries. The receiver may play from another block, use
+a repair, or remain silent despite an available frame.
 
 [`Transit.extra_mean`](../lean/Unisono/Bellman/TransitMarks.lean)
 evaluates the regime and redraw indices at random times. Changing the
@@ -9474,8 +9496,12 @@ and the random number of regimes. The probe calculation uses
 same numerical resolution as the wire calculation. For transmitter
 and receiver jitter, X is the score of the specified host, whether
 or not its score is larger. For link jitter, packet jitter and the
-retry slot, X is the larger score. D₁ and D₂ use the propagation
-bounds for the same cutoff.
+retry slot, pair variation and route jumps, X is the larger score.
+The same route draw multiplies every directional amplitude in the
+window. Apply the [shifted cutoff](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncDelay.lean)
+to that entire sum, with tilt t for D₁ and 2t for the squared
+moment in D₂. Counting an independent route draw per regime would
+give a different second moment.
 
 The deterministic interval around each time in a source frame covers
 the entire history. Integrating over these disjoint frame intervals
@@ -9505,21 +9531,23 @@ establish savings.
 For the 48 kHz HiFi replay prior at d ≈ 137.143 ms, g ≈ 1.667 ms and
 one permitted retry, charging the propagation band separately costs
 19,580.85 slots/s. Recomputing the wire price at the common cutoff
-adds 13,165.02 slots/s. This leaves **6,415.83 more slots/s** in the
+adds 13,112.41 slots/s. This leaves **6,468.44 more slots/s** in the
 inequality with the other terms fixed.
 
-The arrows compare the estimates from `e44b33f` with the new
-estimator, shorter histories and zero-exposure interval bound.
-All columns use the same deployment, six-pair resolution and weights.
+The arrows compare `9c8755a` with the calculation that retains
+the RTT cutoff for route variation on both probes and data packets.
+All columns use the same receiver, deployment, six-pair resolution
+and weights.
 
 | HiFi d in ms | Gate | Proof retries | Fresh slots/s before → after | Margin/s before → after |
 |---:|---:|---:|---:|---:|
-| 137.143 | 1/7 | 1 | 15,287.09 → 18,573.80 | 2,441.52 → 5,728.22 |
-| 148.571 | 2/7 | 1 | 18,225.61 → 23,320.41 | 5,380.03 → 10,474.83 |
-| 160.000 | 2/7 | 2 | 18,236.33 → 22,887.36 | 5,390.75 → 10,041.79 |
-| 182.857 | 2/7 | 2 | 18,386.74 → 23,449.98 | 5,541.16 → 10,604.41 |
+| 137.143 | 1/7 | 1 | 18,573.80 → 18,987.70 | 5,728.22 → 6,142.12 |
+| 148.571 | 2/7 | 1 | 23,320.41 → 23,783.89 | 10,474.83 → 10,938.32 |
+| 160.000 | 2/7 | 2 | 22,887.36 → 23,354.13 | 10,041.79 → 10,508.56 |
+| 182.857 | 2/7 | 2 | 23,449.98 → 23,855.39 | 10,604.41 → 11,009.81 |
+| 182.857 | 3/7 | 1 | 24,658.61 → 25,068.23 | 11,813.04 → 12,222.65 |
 
-On the HiFi grid, 153 of 280 margins are positive. The largest
+On the HiFi grid, 157 of 280 margins are positive. The largest
 uses 182.857 ms, gate 3/7 and one retry in the proof. All 2,240
 margins across the eight profiles increased at the displayed
 precision. The receiver still needs a feasible position to use
@@ -9527,7 +9555,7 @@ the resulting playback opportunities.
 
 At the largest six-pair HiFi margin, savings still require
 
-    U_full + C_best(Z, Z_g) − C_best(0, 0) < V_full + 11,813.04
+    U_full + C_best(Z, Z_g) − C_best(0, 0) < V_full + 12,222.65
 
 in cost units per second, subject to the rounding of the displayed
 estimate. The left-hand side has no proved bound of that size.
@@ -9698,27 +9726,27 @@ the error on the actual first crossings.
 The HiFi Float calculation chooses a = block duration / √ProbeBand.base.
 At 182.857 ms, 3.333 ms and two proof retries on the six-pair grid, it
 charges **7,450.00** fixed sync units/s and **149.60** units/s for
-each ms² of receiver energy per second. The budget of **15,664.98**
-would cover about 104.71 ms² per second if service and credit canceled.
+each ms² of receiver energy per second. The budget of **16,070.39**
+would cover about 107.42 ms² per second if service and credit canceled.
 This energy measures the interval used by the proof. The actual
 squared synchronization error can be much smaller.
 
 The `joint budget` column and the table below use the admission allowance.
 For the same HiFi row, the latency and tracking reductions from
-`playback timing` add 6.73 units/s, bringing the budget to **15,671.71**.
+`playback timing` add 6.91 units/s, bringing the budget to **16,077.30**.
 
 | Profile | Positive budgets on 280 settings | Largest joint budget per second |
 |---|---:|---:|
-| Unit | 280 | 25,531.38 |
-| HiFi | 190 | 16,873.61 |
-| Live | 272 | 17,043.66 |
-| LipSync | 0 | −219,258.65 |
-| Monitor | 0 | −50,801.09 |
-| Video | 0 | −42,300,037.86 |
-| Smooth | 272 | 17,035.51 |
-| Stage | 0 | −78,751.62 |
+| Unit | 280 | 25,840.34 |
+| HiFi | 193 | 17,283.23 |
+| Live | 272 | 17,352.62 |
+| LipSync | 0 | −218,949.69 |
+| Monitor | 0 | −50,492.13 |
+| Video | 0 | −42,299,728.90 |
+| Smooth | 272 | 17,344.47 |
+| Stage | 0 | −78,442.66 |
 
-On the six-pair HiFi grid 190 of 280 budgets are positive. The 153
+On the six-pair HiFi grid 193 of 280 budgets are positive. The 157
 positive scheduled margins above use a different residual. Neither
 count estimates the fraction of draws with successful playback.
 A negative budget means the proof would need additional credit or
@@ -9736,10 +9764,10 @@ on the validity of the long-run bound.
 
 | Profile | Term | Allowance per second | Replay per second |
 |---|---|---:|---:|
-| LipSync | Target tracking | 241,309.92 | 364.52 |
-| Video | Target tracking | 42,287,147.62 | 4,364.68 |
-| Monitor | Latency | 57,857.54 | 4,309.70 |
-| Stage | Latency | 82,993.82 | 15,713.06 |
+| LipSync | Target tracking | 241,309.92 | 364.77 |
+| Video | Target tracking | 42,287,147.62 | 4,248.94 |
+| Monitor | Latency | 57,857.54 | 4,308.81 |
+| Stage | Latency | 82,993.82 | 15,715.20 |
 
 These are coarse finiteness bounds. Tracking uses the extremes
 of the allowed delay interval. Latency uses the smaller of the
@@ -9760,8 +9788,8 @@ done
 
 Read `ClockBalance` at `deadlineMs=182.857143 gate=2/7` alongside
 `Playback`. The credit is part of the proof. It never changes the
-playback score. At this setting the 64 draws had zero due and mean
-spare credit of 17,428.67 units/s. The stronger count increased
+playback score. In the earlier 64-draw run this setting gave zero due
+and mean spare credit of 17,428.67 units/s. The stronger count increased
 spare credit on 31 draws. The mean increase across all 64 was 32.28
 units/s. The `boundary` allowance was zero on every draw here.
 The simpler upper bound `loose` averaged 161.43 units/s and reached
@@ -9774,7 +9802,7 @@ matter.
 On seed 16, both routes were charged in full. The 1,151,994 distinct
 speaker-frame pairs earned 47,959.78 units/s. The command test added
 39.13 units/s. The receiver clock charge was 13,957.41 units/s.
-This exceeds the current budget of 9,536.50 at this cutoff with two
+This exceeded the budget then in use, 9,536.50 at this cutoff with two
 proof retries. Including the credit left zero due and 34,041.50 spare.
 On seed 11,
 neither route was charged in full. The 277.14 units/s of spare service
@@ -9853,14 +9881,14 @@ deduction. The last column is the joint budget less the bill.
 
 | Profile | Positive budgets | Gross | Bill | Path budget |
 |---|---:|---:|---:|---:|
-| Unit | 280 | 0.32 | 0.26 | 25,531.13 |
-| HiFi | 179 | 1,420.96 | 1,333.07 | 15,540.54 |
-| Live | 271 | 1,073.97 | 947.96 | 16,095.70 |
-| LipSync | 0 | 1,063.93 | 939.30 | −220,197.95 |
-| Monitor | 0 | 2,270.44 | 2,002.64 | −52,803.73 |
-| Video | 0 | 2,040.04 | 1,846.56 | −42,301,884.43 |
-| Smooth | 271 | 1,073.97 | 947.96 | 16,087.55 |
-| Stage | 0 | 2,368.30 | 2,081.98 | −80,833.60 |
+| Unit | 280 | 0.32 | 0.26 | 25,840.08 |
+| HiFi | 183 | 1,420.96 | 1,333.07 | 15,950.16 |
+| Live | 271 | 1,073.97 | 947.96 | 16,404.66 |
+| LipSync | 0 | 1,063.93 | 939.30 | −219,888.99 |
+| Monitor | 0 | 2,270.44 | 2,002.64 | −52,494.77 |
+| Video | 0 | 2,040.04 | 1,846.56 | −42,301,575.47 |
+| Smooth | 271 | 1,073.97 | 947.96 | 16,396.51 |
+| Stage | 0 | 2,368.30 | 2,081.98 | −80,524.64 |
 
 The HiFi row uses 182.857 ms, gate 3/7 and one retry in the proof.
 The 87.89 units/s deducted from the fixed charge cannot be counted as
@@ -9877,10 +9905,10 @@ lean/.lake/build/bin/unified-eval --proof-prior --profile HiFi --runs 1 \
 ```
 
 This deliberately stressed draw had zero misses and a measured total
-loss of 1,396.97 units/s. At 160 ms and gate 2/7, `ClockBalance` showed
-93,652.04 units/s due. In `PathBalance`, the excess clock charge of
-99,684.38 and the transfer of 420.67 used all 47,979.93 units/s of
-credit and left **52,125.12 units/s due**. The fixed path bill is
+loss of 1,081.72 units/s. At 160 ms and gate 2/7, `ClockBalance` showed
+87,164.11 units/s due. In `PathBalance`, the excess clock charge of
+93,209.48 and the transfer of 420.67 used all 47,992.96 units/s of
+credit and left **45,637.19 units/s due**. The fixed path bill is
 accounted for separately under the prior. Even the smaller outstanding
 charge exceeds the entire measured loss on this draw.
 
@@ -10087,19 +10115,25 @@ threshold. It has no effect on packets sent or playback decisions.
 
 | Profile | Deadline in ms | Gate | Proof retries | Positive budgets | Largest reading budget |
 |---|---:|---:|---:|---:|---:|
-| Unit | 251.43 | 3/7 | 1 | 280 | 25,552.27 |
-| HiFi | 182.86 | 3/7 | 1 | 225 | 22,438.35 |
-| Live | 251.43 | 3/7 | 1 | 280 | 25,076.29 |
-| LipSync | 251.43 | 3/7 | 1 | 280 | 25,071.19 |
-| Monitor | 251.43 | 3/7 | 1 | 279 | 24,856.78 |
-| Video | 251.43 | 3/7 | 1 | 257 | 22,277.84 |
-| Smooth | 251.43 | 3/7 | 1 | 280 | 25,068.14 |
-| Stage | 251.43 | 3/7 | 1 | 260 | 23,940.45 |
+| Unit | 251.43 | 3/7 | 1 | 280 | 25,861.23 |
+| HiFi | 182.86 | 3/7 | 1 | 229 | 22,847.97 |
+| Live | 251.43 | 3/7 | 1 | 280 | 25,385.25 |
+| LipSync | 251.43 | 3/7 | 1 | 280 | 25,380.15 |
+| Monitor | 251.43 | 3/7 | 1 | 279 | 25,165.74 |
+| Video | 251.43 | 3/7 | 1 | 259 | 22,586.80 |
+| Smooth | 251.43 | 3/7 | 1 | 280 | 25,377.10 |
+| Stage | 251.43 | 3/7 | 1 | 260 | 24,249.41 |
 
-The new budget leaves the latency and tracking terms in the residual.
-To compare the tests, include the matching unpaid cost and spare credit
-in each. A positive budget alone does not establish that the new
-bound is tighter or that the controller beats silence.
+For HiFi the same proof setting at `9c8755a` gave 22,438.35 units/s.
+Retaining the RTT cutoff for probe delay raises this to 22,655.94.
+Applying it to packet delivery raises it to 22,847.97. The receiver
+and the definition of the residual are unchanged across these three
+calculations.
+
+This budget leaves latency and tracking in the residual. To compare
+it with the joint budget, include the matching unpaid cost and spare
+credit in each. Proving savings still requires a bound on the full-prior
+rates U_read and V_read.
 
 The replay table below uses gate 2/7 and seeds 0 through 7 for each
 profile. It predates the Gaussian second moment and queue window
@@ -10198,17 +10232,17 @@ lean/.lake/build/bin/unified-eval --proof-prior --profile HiFi \
 
 | Profile | Local charge/s | With request errors/s | Control (ms²) | Estimation (ms²) | Interaction (ms²) | Spread (ms²) |
 |---|---:|---:|---:|---:|---:|---:|
-| Unit | 1.051 | 1.043 | 0.00837 | 0.00869 | −0.01073 | 0.00633 |
-| HiFi | 2,125.73 | 128.90 | 0.00167 | 0.01227 | 0.00201 | 0.01594 |
-| Live | 671.91 | 335.25 | 0.03997 | 0.07640 | −0.08795 | 0.02842 |
-| LipSync | 727.19 | 397.95 | 0.00621 | 0.01194 | 0.00088 | 0.01903 |
-| Monitor | 4,629.27 | 4,313.76 | 0.00529 | 0.02527 | −0.00462 | 0.02594 |
-| Video | 6,411.06 | 4,757.35 | 0.00207 | 0.01485 | −0.00091 | 0.01601 |
-| Smooth | 674.03 | 335.49 | 0.04405 | 0.07640 | −0.08714 | 0.03331 |
-| Stage | 16,561.98 | 15,728.08 | 0.00212 | 0.01484 | −0.00088 | 0.01608 |
+| Unit | 1.051 | 1.043 | 0.00304 | 0.00258 | −0.00226 | 0.00336 |
+| HiFi | 2,099.77 | 121.83 | 0.00079 | 0.00226 | 0.00003 | 0.00308 |
+| Live | 661.84 | 334.42 | 0.00182 | 0.00675 | −0.00092 | 0.00765 |
+| LipSync | 726.66 | 398.14 | 0.00233 | 0.01168 | 0.00228 | 0.01629 |
+| Monitor | 4,622.66 | 4,312.63 | 0.00200 | 0.01288 | −0.00103 | 0.01385 |
+| Video | 6,237.85 | 4,628.58 | 0.00158 | 0.01148 | −0.00047 | 0.01260 |
+| Smooth | 663.41 | 334.58 | 0.00301 | 0.00675 | 0.00017 | 0.00993 |
+| Stage | 16,563.92 | 15,730.16 | 0.00162 | 0.01148 | −0.00042 | 0.01267 |
 
 At 160 ms and gate 2/7 the HiFi replay already had zero due.
-The reduced charge increased spare credit from 45,834.13 to 47,830.97
+The reduced charge increased spare credit from 45,860.10 to 47,838.03
 units/s. Playback still missed 69,443 of 1,132,566 output samples
 (6.13%). Each speaker had a single silent run. In 64,163 slots the
 first target was still before the start of the stream. The remaining
@@ -10217,17 +10251,17 @@ balance alone cannot measure playback quality.
 
 On the same HiFi command with `--warm 40 --seed 13 --net-tilt 3`,
 both speakers played continuously in the scored window. Mean latency
-on played frames was 2,013.83 ms. At 160 ms and gate 2/7 the charges
+on played frames was 2,008.28 ms. At 160 ms and gate 2/7 the charges
 in cost units/s were
 
 | Calculation | Timing | Due | Spare |
 |---|---:|---:|---:|
-| Local readings | 213,270.12 | 165,290.18 | 0 |
-| Including signed request errors | 3,374.99 | 0 | 44,604.95 |
+| Local readings | 206,235.01 | 158,242.06 | 0 |
+| Including signed request errors | 2,601.93 | 0 | 45,391.03 |
 
-The 19.609 ms² of corrected spread came from 0.114 ms² of predicted
-spread, 20.517 ms² of estimation error and −1.022 ms² of interaction.
-The measured loss stayed at 1,396.97 units/s. The timing charges exclude
+The 13.363 ms² of corrected spread came from 0.118 ms² of predicted
+spread, 13.638 ms² of estimation error and −0.393 ms² of interaction.
+The measured loss stayed at 1,081.72 units/s. The timing charges exclude
 the common device allowance. This is a single tilted draw before
 importance weighting. Proving savings still requires controlling the
 joint service and timing balance over the full prior, including draws

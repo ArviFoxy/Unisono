@@ -78,6 +78,26 @@ theorem lintegral_normal_shift (α : ℝ) {f : ℝ → ℝ≥0∞} (hf : Measura
   refine lintegral_congr fun x => ?_
   simp only [Pi.mul_apply, sub_add_cancel, ← mul_assoc, hpt]
 
+/-- Shift one normal while leaving an arbitrary independent collection
+of other readings together, including the competing endpoint. -/
+theorem lintegral_indep_normal_shift {Ω A : Type*} [MeasurableSpace Ω] [MeasurableSpace A]
+    {P : Measure Ω} [IsProbabilityMeasure P] {X : Ω → ℝ} {Y : Ω → A}
+    (hx : HasLaw X (gaussianReal 0 1) P) (hy : Measurable Y) (hi : IndepFun X Y P) (a : ℝ)
+    {f : A × ℝ → ℝ≥0∞} (hf : Measurable f) :
+    (∫⁻ θ, ENNReal.ofReal (Real.exp (a * X θ)) * f (Y θ, X θ) ∂P) =
+      ENNReal.ofReal (Real.exp (a^2/2)) * ∫⁻ θ, f (Y θ, X θ + a) ∂P := by
+  let g := fun p : A × ℝ => ENNReal.ofReal (Real.exp (a * p.2)) * f p
+  let k := fun p : A × ℝ => f (p.1, p.2 + a)
+  have hg : Measurable g := Measurable.mul (by fun_prop) hf
+  have hk : Measurable k := hf.comp (by fun_prop : Measurable (fun p : A × ℝ => (p.1,p.2+a)))
+  have hj := hy.aemeasurable.prodMk hx.aemeasurable
+  have hm := (indepFun_iff_map_prod_eq_prod_map_map hy.aemeasurable hx.aemeasurable).mp hi.symm
+  change (∫⁻ θ, g (Y θ, X θ) ∂P) = _ * ∫⁻ θ, k (Y θ, X θ) ∂P
+  rw [← lintegral_map' hg.aemeasurable hj, ← lintegral_map' hk.aemeasurable hj, hm, hx.map_eq,
+    lintegral_prod _ hg.aemeasurable, lintegral_prod _ hk.aemeasurable,
+    ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  exact lintegral_congr fun y => lintegral_normal_shift a (hf.comp (measurable_const.prodMk measurable_id))
+
 private theorem opposite_events (μ : Measure ℝ) [IsProbabilityMeasure μ]
     {s t : Set ℝ} (ht : MeasurableSet t) (hs' : IsUpperSet s) (ht' : IsLowerSet t) :
     μ (s ∩ t) ≤ μ s * μ t := by

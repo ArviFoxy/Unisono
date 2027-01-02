@@ -260,29 +260,6 @@ private theorem win_bound (hij : i ≠ j) (p : {s : Sym2 H // ¬ s.IsDiag}) (b u
   exact (gate_integral hd hm (hi.symm.comp measurable_id (measurable_const_mul _)) _ _).trans_le
     (orderedPass_bound _ _ hl pairs)
 
-
-omit pop support in
-/-- Shift one normal while leaving an arbitrary independent collection
-of other readings together, including the competing endpoint. -/
-private theorem shift_test {Ω A : Type*} [MeasurableSpace Ω] [MeasurableSpace A]
-    {P : Measure Ω} [IsProbabilityMeasure P] {X : Ω → ℝ} {Y : Ω → A}
-    (hx : HasLaw X γ P) (hy : Measurable Y) (hi : IndepFun X Y P) (a : ℝ)
-    {f : A × ℝ → ℝ≥0∞} (hf : Measurable f) :
-    (∫⁻ θ, ENNReal.ofReal (Real.exp (a * X θ)) * f (Y θ, X θ) ∂P) =
-      ENNReal.ofReal (Real.exp (a^2/2)) * ∫⁻ θ, f (Y θ, X θ + a) ∂P := by
-  let g := fun p : A × ℝ => ENNReal.ofReal (Real.exp (a * p.2)) * f p
-  let k := fun p : A × ℝ => f (p.1, p.2 + a)
-  have hg : Measurable g := Measurable.mul (by fun_prop) hf
-  have hk : Measurable k := hf.comp (by fun_prop : Measurable (fun p : A × ℝ => (p.1,p.2+a)))
-  have hj := hy.aemeasurable.prodMk hx.aemeasurable
-  have hm := (indepFun_iff_map_prod_eq_prod_map_map hy.aemeasurable hx.aemeasurable).mp hi.symm
-  change (∫⁻ θ, g (Y θ, X θ) ∂P) = _ * ∫⁻ θ, k (Y θ, X θ) ∂P
-  rw [← lintegral_map' hg.aemeasurable hj, ← lintegral_map' hk.aemeasurable hj, hm, hx.map_eq,
-    lintegral_prod _ hg.aemeasurable, lintegral_prod _ hk.aemeasurable,
-    ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-  exact lintegral_congr fun y => lintegral_normal_shift a (hf.comp (measurable_const.prodMk measurable_id))
-
-
 omit support in
 private theorem tilt_test (hij : i ≠ j) (p : {s : Sym2 H // ¬ s.IsDiag}) (α : ℝ)
     (F : ℝ → ℝ → ℝ → ℝ≥0∞)
@@ -317,9 +294,9 @@ private theorem tilt_test (hij : i ≠ j) (p : {s : Sym2 H // ¬ s.IsDiag}) (α 
     (hf.comp (by fun_prop : Measurable fun q : (ℝ × ℝ × ℝ) × ℝ => (c*q.2+q.1.1, q.1.2.1, q.1.2.2)))
   have mg : Measurable g := hf.comp
     (by fun_prop : Measurable fun q : (ℝ × ℝ) × ℝ => (q.1.1+c*a, q.2, q.1.2))
-  have h₁ := shift_test (hasLaw_hyperCoord_fp .xiGlobalNet) hy.meas
+  have h₁ := lintegral_indep_normal_shift (hasLaw_hyperCoord_fp .xiGlobalNet) hy.meas
     ((Reads.coord _).indep hy disjoint_compl_right) a mf
-  have h₂ := shift_test (hasLaw_hyperCoord_fp (.xiHostNet i)) hz.meas
+  have h₂ := lintegral_indep_normal_shift (hasLaw_hyperCoord_fp (.xiHostNet i)) hz.meas
     ((Reads.coord _).indep hz disjoint_compl_right) d mg
   refine Eq.trans (lintegral_congr fun θ => ?_) (h₁.trans ?_)
   · dsimp only [PathSample.xiNet, extractHyper, extractHyperCoord, id_eq, Y, f, sharedRttLog, a, d, c]

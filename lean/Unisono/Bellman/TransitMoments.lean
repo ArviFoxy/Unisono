@@ -461,8 +461,7 @@ theorem pair_score (hij : i ≠ j) (α B : ℝ) (pairs : ℕ) :
     (unified_baseRtt_trunc_xiPairNet_exp_le hij α B)
 
 omit [DecidableEq H] in
-/-- Directional wander drops the RTT gate, so the order probability
-applies for both signs of the RTT slope. -/
+/-- The unconditional endpoint order bound applies for either sign of the RTT slope. -/
 theorem ungated_pair (hij : i ≠ j) (α : ℝ) (pairs : ℕ) :
     Bound (Set.univ : Set U) (fun p => Real.exp (α * xiPairNet (extractHyper p.1) i j))
       (orderFactor Real.pi α pairs * Real.exp (α^2 * scoreVariance / 2)) := by
@@ -748,8 +747,44 @@ theorem host_jitter_scale (hij : i ≠ j) {h : H} (hh : h = i ∨ h = j) (B : �
   rw [hx h, hi]
   simp only [extractHyper, he (.hostRegimeParam h k _) (by simp [hne])]
 
-/-- The route latent variable contributes to the RTT and to directional
-wander. Remove the gate before taking its Gaussian moment. -/
+/-- Tilt the independent route coordinate inside the RTT event, then bound the
+two endpoint scores at the shifted cutoff. Keep the earlier estimate as a cap. -/
+private theorem route_score (hij : i ≠ j) (α t B : ℝ) (pairs : ℕ) :
+    Bound (gate (R := R) i j B)
+      (fun p => Real.exp (α * xiPairNet (extractHyper p.1) i j) *
+        Real.exp (t * p.1 (.xiPairRoute (Processes.pairOf i j hij))))
+      (min (orderFactor Real.pi α pairs * Real.exp (α^2 * scoreVariance / 2))
+        (gatedMoment Real.pi α (directionGate B t) pairs true) * Real.exp (t^2/2)) := by
+  let z := Processes.pairOf i j hij
+  let S := fun q : HyperSpace H R => Real.exp (α * xiPairNet (extractHyper q) i j)
+  let D := fun q : HyperSpace H R => S q * Real.exp (t * q (.xiPairRoute z))
+  have hs : QueueModulation.Reads {HyperCoord.xiPairRoute z}ᶜ S :=
+    (pairNet_without_route hij).comp (Real.measurable_exp.comp (measurable_const.mul measurable_id))
+  have hd : Measurable D := hs.meas.mul (by fun_prop)
+  have shift := unified_route_moment_shift hij (D := D) t B hs (fun _ => mul_comm ..) 1
+  simp only [Nat.cast_one, one_mul, pow_one] at shift
+  have g := pair_score (R := R) hij α (directionGate B t) pairs
+  have cut : Bound (gate i j B) (fun p => D p.1)
+      (gatedMoment Real.pi α (directionGate B t) pairs true * Real.exp (t^2/2)) := by
+    refine gated hd (mul_nonneg g.pos (Real.exp_pos _).le) ?_
+    rw [shift, mul_comm (gatedMoment ..), ENNReal.ofReal_mul (Real.exp_pos _).le]
+    have hm := hs.meas.ennreal_ofReal.indicator
+      (measurableSet_le (measurable_baseRtt_hyper i j) (measurable_const (a := directionGate B t)))
+    exact mul_le_mul_of_nonneg_left ((lintegral_unified_fst hm).symm.le.trans g.avg) zero_le
+  have all := (ungated_pair (R := R) hij α pairs).gauss
+    (c := fun _ => .xiPairRoute z)
+    (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
+    (measurable_const (a := (0:ℤ))) (by
+      intro _ θ θ' ω he
+      exact ⟨iff_of_true trivial trivial, hs.agree θ θ' (fun c hc => he c hc), rfl⟩) t
+  have old := all.restrict (gate_ms i j B)
+  rw [min_mul_of_nonneg _ _ (Real.exp_pos _).le]
+  refine ⟨cut.ms, cut.meas, le_min old.pos cut.pos, ?_⟩
+  rw [ENNReal.ofReal_min]
+  exact le_min old.avg cut.avg
+
+/-- At the random send time, the selected regime mark is still independent of
+the directional score and the original admission event. -/
 theorem direction_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B : ℝ)
     (pairs : ℕ) :
     Bound (gate dep.sender j B)
@@ -759,33 +794,24 @@ theorem direction_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ)
         logNorm (Real.log d.median + d.slope * (xiPairNet θ dep.sender j +
           pop.routeDirection * xiPair θ dep.sender j)) d.logSd
           (θ (.linkRegimeParam dep.sender j LinkDraw.directionWander
-            (linkRegime θ dep.sender j (start dep b p))))) (direction Real.pi pairs) := by
+            (linkRegime θ dep.sender j (start dep b p))))) (direction Real.pi B pairs) := by
   let d := pop.directionWander
   have hd : 0 < d.median := support.positive _ (by simp [d, WorldPrior.positiveInputs])
-  let z := Processes.pairOf dep.sender j hj
-  have a := ((ungated_pair (R := R) hj d.slope pairs).scale hd.le).gauss
-    (c := fun _ => .xiPairRoute z)
-    (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
-    (measurable_const (a := (0:ℤ))) (by
-      intro _ θ θ' ω he
-      refine ⟨iff_of_true trivial trivial, ?_, rfl⟩
-      simp only [xiPairNet, xiNet, extractHyper, he .xiGlobalNet (by nofun),
-        he (.xiHostNet dep.sender) (by nofun), he (.xiHostNet j) (by nofun)])
-    (d.slope * pop.routeDirection)
-  have a' := (a.restrict (gate_ms dep.sender j B)).gauss
+  have a := route_score (R := R) hj d.slope (d.slope * pop.routeDirection) B pairs
+  have a' := (a.scale hd.le).gauss
     (c := fun n => .linkRegimeParam dep.sender j LinkDraw.directionWander n)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
     (fp_measurable_linkRegime dep.sender j (start_meas dep b)) (by
       intro n θ θ' ω he
       obtain ⟨hs,hx,_⟩ := stable_gate (i := dep.sender) (j := j) (by trivial) θ θ' ω he B
-      refine ⟨hs, by simp only [hx, he (.xiPairRoute z) (by nofun)], ?_⟩
+      refine ⟨hs, by simp only [hx, he (.xiPairRoute (Processes.pairOf dep.sender j hj)) (by nofun)], ?_⟩
       exact start_regime dep j b (by trivial) θ θ' ω he)
     d.logSd
   have hlog : 0 < pop.directionWander.median := hd
   unfold direction
   simp only [logNorm, xiPair, dite_eq_right hj, mul_add, ← mul_assoc, Real.exp_add,
     Real.exp_log hlog, show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
-  simp only [scoreVariance, sq] at a'
+  simp only [scoreVariance, sq, ← mul_assoc d.median (Real.exp _) _] at a'
   exact a'
 
 

@@ -7147,7 +7147,7 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
     "only paths above the lower RTT threshold spend the added time, with the old price retained"
   let full := Transit.late pi (2*b) b 6
   let half := Transit.leg pi (2*b) 0.5 b 6
-  let wander := Transit.linkAmplitude pi b 6 population.pairWander + Transit.direction pi 6
+  let wander := Transit.linkAmplitude pi b 6 population.pairWander + Transit.direction pi b 6
   let routeJump := Transit.linkAmplitude pi b 6 population.routeJump
   let route := (Transit.means pi b 6).route
   check (close route (wander/2 + routeJump) && !close route (wander + routeJump) &&
@@ -7240,6 +7240,30 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
       close a.rms.packet (2 * Float.sqrt (volSq * linkSq)) &&
       close a.rms.backoff (2 * Float.sqrt linkSq) && !close a.rms.backoff (2 * Float.sqrt link))
     "probe bounds use the endpoint order for link marks and double the tilt for second moments"
+  let paths := {flat with
+    pairWander := unit, directionWander := unit, routeJump := unit, routeDirection := 1}
+  check (letI : WorldPrior Float := paths
+    let a := ProbeGrid.delayWindow pi b 0 6
+    let link := independent * order tilt
+    let linkSq := 0.5 * Float.exp ((2*tilt)^2 * networkVariance / 2) * order (2*tilt)
+    close a.first.route (2 * link * (2 + Float.exp (tilt^2/2))) &&
+      close (a.rms.route^2) (12 * linkSq * (3 + Float.exp ((2*tilt)^2/2))))
+    "a flat median gate admits half the route moments, including the directional term"
+  let shared := {paths with rtt := {population.rtt with slope := 1}, routeRtt := 1}
+  check (letI : WorldPrior Float := shared
+    let gate := b * Float.exp tilt
+    let a := ProbeGrid.delayWindow pi gate 0 6
+    let m := Transit.gatedMoment pi tilt gate 6 true
+    let shifted := Transit.gatedMoment pi tilt b 6 true
+    let sq := Transit.gatedMoment pi (2*tilt) gate 6 true
+    let shiftedSq := Transit.gatedMoment pi (2*tilt) (b / Float.exp tilt) 6 true
+    close (directionGate gate tilt) b &&
+      close (directionGate b (-tilt)) gate && shifted < m &&
+      Transit.direction pi 0 6 == 0 &&
+      close (Transit.direction pi gate 6) (Float.exp (tilt^2/2)*shifted) &&
+      close a.first.route (2 * (2*m + Float.exp (tilt^2/2)*shifted)) &&
+      close (a.rms.route^2) (12 * (3*sq + Float.exp ((2*tilt)^2/2)*shiftedSq)))
+    "the shared route draw shifts the directional RTT gate twice as far for the second moment"
   -- With unit-rate switches for one second, the window sees 1 + Poisson(1)
   -- regimes. A packet can use any one of them. The expected sum of the
   -- squared scales doubles. Squaring their sum would use E[N²] = 5.
@@ -11871,6 +11895,8 @@ private def reportPlaybackExposure (cfg : AlgConfig (Fin H) R Float) (p : Derive
     unless 0 ≤ a.arrivals && (a.arrivals ≤ allMarks || agrees a.arrivals allMarks) &&
         x.isFinite && 0 ≤ x && agrees price (row.delay.get r) do
       throw (IO.userError "Inconsistent route or mark limit on a probe exchange")
+    IO.println (s!"{label} playback route r{r.val} RTT cutoff {fmtF (1000*gate) 4} ms " ++
+      s!"two-leg mean {fmtF (1000*a.first.route) 6} ms RMS {fmtF (1000*a.rms.route) 6} ms")
     IO.println (s!"{label} playback jitter r{r.val} marks {fmtF a.arrivals 4}/{fmtF allMarks 4} " ++
       s!"limit {fmtF x 6} delay risk {fmtF price 8} previous at same gate {fmtF full 8}")
     unless agrees (min 1 (line.base + factor*(link+other))) total &&
@@ -14309,7 +14335,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
   let mut price := joint + exposed
   let factor := fun α => fmtF (Transit.cutFactor pi α pairs) 6
   IO.println (s!"{label} transit marginal factors beacon {factor population.beaconLoad.slope} " ++
-    s!"pair {factor population.pairWander.slope} direction {fmtF (Transit.orderFactor pi population.directionWander.slope pairs) 6} " ++
+    s!"pair {factor population.pairWander.slope} direction {factor population.directionWander.slope} " ++
     s!"jump {factor population.routeJump.slope} link {factor population.linkJitter.slope} " ++
     s!"packet {factor population.packetJitter.slope} slot {factor population.retrySlot.slope} " ++
     s!"slot with odds {factor (Transit.retryExposure : Unisono.Spec.Exposure Float).slope}")

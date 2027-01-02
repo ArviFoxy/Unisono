@@ -418,7 +418,7 @@ theorem retry_mean (pairs : ℕ) :
 
 theorem route_mean (pairs : ℕ) :
     Bound S (fun p => dynBaseDelay (Θ p) (Ω p) i j (T p) (T p))
-      (1/2 * linkAmplitude Real.pi B pairs pop.pairWander + 1/2 * direction Real.pi pairs +
+      (1/2 * linkAmplitude Real.pi B pairs pop.pairWander + 1/2 * direction Real.pi B pairs +
         linkAmplitude Real.pi B pairs pop.routeJump) := by
   have ha := link_scale dep hj b B pairs LinkDraw.routeJump pop.routeJump
     (support.positive _ (by simp [WorldPrior.positiveInputs]))

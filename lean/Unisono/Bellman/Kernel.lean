@@ -2415,15 +2415,17 @@ def retryAdjusted (pi b : K) (pairs : Nat) : K :=
   sMul (retryFactor prior.failureCap prior.retryLimit).2
     (sMul (sExp (sDiv prior.failure.intercept two)) (sMul retryDrivers slot))
 
-/-- The route mark also affects admission. Drop that gate for this
-small component before integrating the route and endpoint scores. -/
-def direction (pi : K) (pairs : Nat) : K :=
+/-- Keep the RTT cutoff after tilting the shared route draw. Retain the
+unconditional order bound when a decreasing RTT favors both tests. -/
+def direction (pi b : K) (pairs : Nat) : K :=
   let two := sAdd s1 s1
   let d := prior.directionWander
-  let net := sMul (orderFactor pi d.slope pairs)
+  let t := sMul d.slope prior.routeDirection
+  let all := sMul (orderFactor pi d.slope pairs)
     (sExp (sDiv (sMul (squared d.slope) networkVariance) two))
-  let route := sExp (sDiv (squared (sMul d.slope prior.routeDirection)) two)
-  sMul (sMul (sMul d.median net) route) (sExp (sDiv (squared d.logSd) two))
+  let net := sMin all (gatedMoment pi d.slope (directionGate b t) pairs true)
+  let route := sExp (sDiv (squared t) two)
+  sMul (sMul d.median (sMul net route)) (sExp (sDiv (squared d.logSd) two))
 
 /-- The period and active amplitude innovation are independent of
 the RTT. Bound the sigmoid by its exponential on admitted paths. -/
@@ -2457,7 +2459,7 @@ def means (pi b : K) (pairs : Nat) : Means K :=
   let link := linkAmplitude pi b pairs
   let half := sDiv s1 two
   let route := sAdd (sAdd (sMul half (link prior.pairWander))
-    (sMul half (direction pi pairs))) (link prior.routeJump)
+    (sMul half (direction pi b pairs))) (link prior.routeJump)
   let factor : K := jitterMeanGain
   let host := sMul factor (amplitude pi b pairs false prior.hostJitter)
   let jitter := sMul factor (sAdd (link prior.linkJitter) (link prior.packetJitter))
@@ -3727,19 +3729,18 @@ def delayTerms (pi gate width : K) (pairs : Nat) (second : Bool) : DelayTerms K 
   let routeCount := count prior.linkSwitchRate
   let base := fun (a : Unisono.Spec.Exposure K) =>
     sMul (power a.median) (sExp (sDiv (square (tilt a.logSd)) two))
-  let net := fun (a : Unisono.Spec.Exposure K) => admittedNetExpUpper pi (tilt a.slope) gate
-  let amp := fun a => sMul (sMul (base a) routeCount) (sMul two (net a))
+  let moment := fun (a : Unisono.Spec.Exposure K) winner =>
+    Transit.gatedMoment pi (tilt a.slope) gate pairs winner
+  let amp := fun a => sMul (sMul (base a) routeCount) (moment a true)
   let d := prior.directionWander
-  let dir := sMul (sMul (sMul (power d.median) (sExp
-    (sAdd (sAdd (sDiv (square (tilt d.logSd)) two)
-      (sDiv (square (tilt (sMul d.slope prior.routeDirection))) two))
-      (sDiv (sMul (square (tilt d.slope)) networkVariance) two)))) routeCount) two
+  let shift := sMul (tilt d.slope) prior.routeDirection
+  let shifted := directionGate gate shift
+  let dir := sMul (sExp (sDiv (square shift) two))
+    (sMul (sMul (base d) routeCount) (Transit.gatedMoment pi (tilt d.slope) shifted pairs true))
   let jumps := tilt (count prior.routeRate)
   let path := sAdd (sAdd (amp prior.pairWander) dir) (sMul (amp prior.routeJump) jumps)
   let route := if second then AlgScalar.sqrt (sMul (sAdd two s1) path) else path
   let vol := jitterVolatility (if second then two else s1)
-  let moment := fun (a : Unisono.Spec.Exposure K) winner =>
-    Transit.gatedMoment pi (tilt a.slope) gate pairs winner
   let hostScale := norm (sMul (sMul (sMul (base prior.hostJitter) vol) host)
     (moment prior.hostJitter false))
   let variableScale := fun a => norm (sMul (sMul (sMul (base a) vol) link) (moment a true))
