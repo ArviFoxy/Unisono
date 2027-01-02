@@ -1,7 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
+public import Unisono.Bellman.Availability
 public import Unisono.Bellman.Timer
 import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
+import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
 
 /-!
 # Holding or refilling after a fractional descent
@@ -62,6 +64,75 @@ theorem regret_le (g : ℝ × ℝ) (d : ℝ) :
     exact max_le (add_nonneg (le_max_left ..) h) (by linarith only [u, le_max_right 0 g.2])
   · change max 0 (-d) ≤ max 0 (-g.1) + _
     exact max_le (add_nonneg (le_max_left ..) h) (by linarith only [l, le_max_right 0 (-g.1)])
+
+/-! ## Overlapping rejections on the issued trajectory -/
+
+/-- Midpoint of the possible counts for the union of two events with
+predicted counts b and K f. No independence assumption is used. -/
+def jointEstimate (K b f : ℝ) : ℝ := (max b (K*f) + min K (b+K*f))/2
+
+/-- Two errors in predicted counts and the ambiguity of the overlap.
+This last term never exceeds half the predicted number of fill slots. -/
+def jointError (K b f B D : ℝ) : ℝ :=
+  |B-b| + |D-K*f| + min (min b (K-b)) (min (K*f) (K-K*f))/2
+
+theorem jointError_le (K b f B D : ℝ) :
+    jointError K b f B D ≤ |B-b| + |D-K*f| + K/4 := by
+  refine add_le_add le_rfl ?_
+  have h := min_le_left (min b (K-b)) (min (K*f) (K-K*f))
+  linarith only [h.trans (min_le_left ..), h.trans (min_le_right ..)]
+
+private theorem joint_slots (K : ℕ) (x y : ℕ → Bool) :
+    let B := Gap.occurrences K x
+    let D := Gap.occurrences K y
+    Gap.occurrences K (fun i => x i || y i) ∈ Set.Icc (max B D) (min (K : ℝ) (B+D)) := by
+  simp only [Gap.occurrences,← sum_add_distrib]
+  refine ⟨max_le (sum_le_sum fun i _ => ?_) (sum_le_sum fun i _ => ?_), le_min ?_
+    (sum_le_sum fun i _ => ?_)⟩
+  · by_cases hx : x i <;> by_cases hy : y i <;> norm_num [hx,hy]
+  · by_cases hx : x i <;> by_cases hy : y i <;> norm_num [hx,hy]
+  · refine le_trans (b := ∑ _ ∈ range K, (1 : ℝ)) (sum_le_sum fun i _ => ?_) (by simp)
+    split <;> norm_num
+  · by_cases hx : x i <;> by_cases hy : y i <;> norm_num [hx,hy]
+
+/-- The ambiguity of the union shrinks to zero when either event
+is certain or impossible. -/
+theorem joint_width (K b d : ℝ) :
+    min K (b+d) - max b d = min (min b (K-b)) (min d (K-d)) := by
+  have hx := min_le_left K (b+d)
+  have hy := min_le_right K (b+d)
+  have hl := le_max_left b (d)
+  have hr := le_max_right b (d)
+  refine le_antisymm (le_min (le_min ?_ ?_) (le_min ?_ ?_)) ?_
+  · linarith only [hy,hr]
+  · linarith only [hx,hl]
+  · linarith only [hy,hl]
+  · linarith only [hx,hr]
+  · rw [le_sub_iff_add_le,← max_add_add_left]
+    have h₁ := min_le_left (min b (K-b)) (min (d) (K-d))
+    have h₂ := min_le_right (min b (K-b)) (min (d) (K-d))
+    refine max_le (le_min ?_ ?_) (le_min ?_ ?_)
+    · exact le_sub_iff_add_le.mp (h₁.trans (min_le_right ..))
+    · linarith only [h₂.trans (min_le_left ..)]
+    · exact le_sub_iff_add_le.mp (h₂.trans (min_le_right ..))
+    · exact add_le_add (h₁.trans (min_le_left ..)) le_rfl
+
+/-- Any errors in the two predicted counts add to the ambiguity
+of the overlap. The inequality also holds for an empty prefix. -/
+theorem joint_error {K U B D : ℝ} (b f : ℝ)
+    (hu : U ∈ Set.Icc (max B D) (min K (B+D))) :
+    |U - jointEstimate K b f| ≤ jointError K b f B D := by
+  rw [jointEstimate,jointError,← joint_width]
+  have hl : max b (K*f) ≤ U + (|B-b| + |D-K*f|) := by
+    refine max_le ?_ ?_
+    · linarith only [(le_max_left ..).trans hu.1,neg_le_abs (B-b),abs_nonneg (D-K*f)]
+    · linarith only [(le_max_right ..).trans hu.1,neg_le_abs (D-K*f),abs_nonneg (B-b)]
+  have hr : U ≤ min K (b+K*f) + (|B-b| + |D-K*f|) := by
+    rw [← min_add_add_right]
+    refine le_min ((hu.2.trans (min_le_left ..)).trans
+      (le_add_of_nonneg_right (add_nonneg (abs_nonneg _) (abs_nonneg _)))) ?_
+    linarith only [hu.2.trans (min_le_right ..),le_abs_self (B-b),le_abs_self (D-K*f)]
+  exact abs_le.mpr ⟨by linarith only [hl],by linarith only [hr]⟩
 
 variable {H : Type} {R : ℕ}
 local notation "St" => AlgState H R ℝ
@@ -216,6 +287,194 @@ theorem signals [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] :
 
 end Local
 
+/-! ## Which reports can affect the choice? -/
+
+/-- The empirical mass between the two deadlines plus the entire
+effective model share. Late blocks on both sides cancel exactly. -/
+def unresolved (prior : ℕ) (st : AlgSpeakerStats ℝ) (i j : ℕ) : ℝ :=
+  speakerEmpProbAt prior st i - speakerEmpProbAt prior st j +
+    ((max 1 prior : ℕ) : ℝ) / ((st.total + max 1 prior : ℕ) : ℝ)
+
+theorem unresolved_le (prior : ℕ) (st : AlgSpeakerStats ℝ) (i j : ℕ) :
+    unresolved prior st i j ≤ 1 := by
+  let k := max 1 prior
+  have hp : 0 < ((st.total + k : ℕ) : ℝ) := by unfold k; positivity
+  have h : speakerEmpProbAt prior st i ≤ (st.total : ℝ) / ((st.total + k : ℕ) : ℝ) :=
+    div_le_div_of_nonneg_right (Nat.cast_le.mpr (Nat.sub_le _ _)) hp.le
+  have hn : 0 ≤ speakerEmpProbAt prior st j := div_nonneg (Nat.cast_nonneg _) hp.le
+  refine (add_le_add ((sub_le_self _ hn).trans h) le_rfl).trans ?_
+  change (st.total : ℝ) / ((st.total + k : ℕ) : ℝ) + k / ((st.total + k : ℕ) : ℝ) ≤ 1
+  rw [← add_div, ← Nat.cast_add, div_self hp.ne']
+
+section Reports
+
+variable [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
+  (g : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+
+/-- Each model contribution lies in the same interval, so take the
+model share once for a difference, even with no feedback. -/
+theorem report_change (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R) (st : AlgSpeakerStats ℝ)
+    {i j : ℕ} (hij : i ≤ j) (hj : j ≤ max 1 p.knobs.latGrid) :
+    let row := speakerMissRisk g p edges r st
+    |row.getD i 1 - row.getD j 1| ≤ unresolved (forecastBlocks g p r st.total) st i j := by
+  dsimp only
+  rw [speakerMissRisk_getD_eq g p edges r st (hij.trans hj),
+    speakerMissRisk_getD_eq g p edges r st hj, unresolved]
+  have h := speakerEmpProbAt_antitone (forecastBlocks g p r st.total) st hij
+  rw [abs_le]
+  constructor
+  · linarith only [h, modelMissRisk_nonneg g p edges r st i, modelMissRisk_le g p edges r st j]
+  · linarith only [modelMissRisk_le g p edges r st i, modelMissRisk_nonneg g p edges r st j]
+
+/-- The part of a full miss price attributable to uncertainty inside
+the bin. Exact deadlines have no such uncertainty. -/
+def cellShare (st : AlgSpeakerStats ℝ) (r : Fin R) (t x : ℝ) : ℝ :=
+  let n := max 1 p.knobs.latGrid
+  let i := gridFloorIdx n p.knobs.maxLat x
+  if gridPoint n p.knobs.maxLat i < x then
+    missPriceShare g p t x * unresolved (forecastBlocks g p r st.total) st i (min n (i+1))
+  else 0
+
+theorem report_width (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R) (st : AlgSpeakerStats ℝ)
+    (t x : ℝ) (hm : 0 ≤ forecastMissPrice g p) :
+    let b := deadlineBand g p (speakerMissRisk g p edges r st) t x
+    b.2 - b.1 ≤ forecastMissPrice g p * cellShare g p st r t x ∧ cellShare g p st r t x ≤ 1 := by
+  have hs := missPriceShare_bounds g p t x
+  dsimp only
+  rw [cell_width,cellShare,abs_of_nonneg (mul_nonneg hm hs.1)]
+  dsimp only
+  split
+  · have h := report_change g p edges r st
+      (le_min (gridFloorIdx_bound p x) (Nat.le_succ _)) (min_le_left ..)
+    rw [← mul_assoc]
+    exact ⟨mul_le_mul_of_nonneg_left h (mul_nonneg hm hs.1),
+      (mul_le_of_le_one_right hs.1 (unresolved_le ..)).trans hs.2⟩
+  exact ⟨(mul_zero _).symm.le,zero_le_one⟩
+
+def reviewShare (u : St × St) (r : Fin R) : ℝ :=
+  let x := assocGet u.1.levels r s0
+  let y := assocGet (offer g p u) r s0
+  let stats := sumWindowStats p.knobs.latGrid
+    (u.2.roundHist.map fun rnd => assocGet rnd r (AlgSpeakerStats.empty p.knobs.latGrid))
+  if AlgScalar.lt x y || AlgScalar.lt y x then
+    (cellShare g p stats r u.1.lastTarget x + cellShare g p stats r u.1.lastTarget y) / 2
+  else 0
+
+theorem review_width (u : St × St) (r : Fin R) (hm : 0 ≤ forecastMissPrice g p) :
+    uncertainty g p u r / 2 ≤ forecastMissPrice g p * reviewShare g p u r ∧
+      reviewShare g p u r ≤ 1 := by
+  let st := sumWindowStats p.knobs.latGrid
+    (u.2.roundHist.map fun rnd => assocGet rnd r (AlgSpeakerStats.empty p.knobs.latGrid))
+  have h := report_width g p u.1.edges r st u.1.lastTarget
+  have hx := h (assocGet u.1.levels r 0) hm
+  have hy := h (assocGet (offer g p u) r 0) hm
+  unfold uncertainty reviewShare
+  dsimp only
+  split
+  · rw [← mul_div_assoc, mul_add]
+    exact ⟨div_le_div_of_nonneg_right (add_le_add hx.1 hy.1) (by norm_num),
+      (div_le_div_of_nonneg_right (add_le_add hx.2 hy.2) (by norm_num : (0 : ℝ) ≤ 2)).trans
+        (by norm_num)⟩
+  norm_num
+
+omit [TimingSupport pop] [DecidableEq H] pop in
+private theorem rise_exists (prev next : List (Fin R × ℝ)) (h : reviewNeeded p prev next) :
+    ∃ r, gridSnap p (assocGet prev r 0) < assocGet prev r 0 ∧
+      assocGet prev r 0 < assocGet next r 0 := by
+  by_contra hnone
+  let f (found : Bool) (r : Fin R) :=
+    let x := assocGet prev r (0 : ℝ)
+    found || (AlgScalar.lt (gridSnap p x) x && AlgScalar.lt x (assocGet next r 0))
+  have he (r : Fin R) : f false r = false := by
+    refine Bool.eq_false_iff.mpr ?_
+    simp only [f,Bool.false_or]
+    intro ht
+    obtain ⟨hx,hy⟩ := Bool.and_eq_true_iff.mp ht
+    exact hnone ⟨r,of_decide_eq_true hx,of_decide_eq_true hy⟩
+  have hl (l : List (Fin R)) : l.foldl f false = false := by
+    induction l with
+    | nil => rfl
+    | cons r l ih => rw [List.foldl_cons,he,ih]
+  exact Bool.false_ne_true ((hl (List.finRange R)).symm.trans h)
+
+omit [TimingSupport pop] in
+/-- A rise cannot come from the continuous descent limit. The proposal
+therefore lands on the grid for at least one speaker on every review. -/
+theorem rise_on_grid (u : St × St) (he : eligible g p u)
+    (hl : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) (hd : 0 ≤ drainStep p) :
+    ∃ r, gridSnap p (assocGet (offer g p u) r 0) = assocGet (offer g p u) r 0 := by
+  obtain ⟨r,hx,hy⟩ := rise_exists p _ _ he.2.2
+  have hn : 0 ≤ assocGet u.1.levels r 0 :=
+    (drain_grid_bounds p hl.le (gridFloorIdx_bound p (assocGet u.1.levels r 0))).1.trans hx.le
+  let win := fun i => sumWindowStats p.knobs.latGrid
+    (u.2.roundHist.map fun rnd => assocGet rnd i (AlgSpeakerStats.empty p.knobs.latGrid))
+  let y := chooseLevelsHystRaw g p u.1.edges u.1.lastTarget win u.1.levels r
+  have hf : drainFloor p u.1.levels r ≤ assocGet u.1.levels r 0 :=
+    max_le hn ((min_le_right ..).trans ((sub_le_self _ hd).trans (min_le_left ..)))
+  have ho : assocGet (offer g p u) r 0 = y := by
+    rw [offer,assocGet_computeLevelList,chooseLevelsHyst]
+    split
+    · rfl
+    · rename_i h
+      rw [offer,assocGet_computeLevelList,chooseLevelsHyst,ite_eq_right h] at hy
+      change max y (drainFloor p u.1.levels r) = y
+      exact max_eq_left (le_of_not_gt fun hlt =>
+        (not_lt_of_ge hf) (hy.trans_eq (max_eq_right hlt.le)))
+  obtain ⟨j,hj⟩ := chooseLevelsHystRaw_grid_mem g p u.1.edges u.1.lastTarget win u.1.levels hs
+  refine ⟨r,?_⟩
+  rw [ho,show y = _ from (hj r).1]
+  unfold gridSnap
+  dsimp only
+  rw [gridFloorIdx_gridPoint hl (hj r).2]
+
+/-- A review has at most 2R − 1 uncertain endpoints among R speakers. -/
+theorem review_sum (u : St × St) (he : eligible g p u) (hm : 0 ≤ forecastMissPrice g p)
+    (hl : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) (hd : 0 ≤ drainStep p) :
+    ∑ r, reviewShare g p u r ≤ ((max 1 R : ℕ) : ℝ) - 1/2 := by
+  obtain ⟨r,hr⟩ := rise_on_grid g p u he hl hs hd
+  have hz (st : AlgSpeakerStats ℝ) :
+      cellShare g p st r u.1.lastTarget (assocGet (offer g p u) r 0) = 0 := by
+    unfold cellShare
+    exact ite_eq_right (not_lt_of_ge hr.ge)
+  have ha : reviewShare g p u r ≤ 1/2 := by
+    let st := sumWindowStats p.knobs.latGrid
+      (u.2.roundHist.map fun rnd => assocGet rnd r (AlgSpeakerStats.empty p.knobs.latGrid))
+    unfold reviewShare
+    dsimp only
+    split
+    · have hw := (report_width g p u.1.edges r st u.1.lastTarget (assocGet u.1.levels r 0) hm).2
+      exact div_le_div_of_nonneg_right ((add_le_add hw (hz st).le).trans_eq (add_zero _)) (by norm_num)
+    norm_num
+  have hw := single_le_sum (s := univ) (f := fun i => 1 - reviewShare g p u i)
+    (fun i _ => sub_nonneg.mpr (review_width g p u i hm).2) (mem_univ r)
+  rw [sum_sub_distrib,sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,mul_one] at hw
+  have hR : (R : ℝ) ≤ ((max 1 R : ℕ) : ℝ) := Nat.cast_le.mpr (le_max_right ..)
+  linarith only [hw,ha,hR]
+
+/-- Fraction of the full miss price that can be charged for ambiguity. -/
+def reviewFactor (R : ℕ) : ℝ := 1 - 1 / (2 * ((max 1 R : ℕ) : ℝ))
+
+omit [TimingSupport pop] [DecidableEq H] pop in
+theorem reviewFactor_nonneg : 0 ≤ reviewFactor R := by
+  have h : (1 : ℝ) ≤ ((max 1 R : ℕ) : ℝ) := by exact_mod_cast le_max_left 1 R
+  exact sub_nonneg.mpr ((div_le_iff₀ (by positivity)).mpr (by linarith only [h]))
+
+theorem worst_per_speaker (u : St × St) (he : eligible g p u) (hm : 0 ≤ forecastMissPrice g p)
+    (hl : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) (hd : 0 ≤ drainStep p) :
+    let a := band g p u
+    worst (preferRevision a) a / (max 1 R : ℕ) ≤ forecastMissPrice g p * reviewFactor R := by
+  intro a
+  have ht := sum_le_sum (s := univ) (fun r _ => (review_width g p u r hm).1)
+  rw [← sum_div, ← mul_sum] at ht
+  have hn : (0 : ℝ) < ((max 1 R : ℕ) : ℝ) := by positivity
+  rw [div_le_iff₀ hn, mul_assoc]
+  refine (worst_le_half g p u).trans (ht.trans (mul_le_mul_of_nonneg_left
+    ((review_sum g p u he hm hl hs hd).trans_eq ?_) hm))
+  unfold reviewFactor
+  field_simp
+
+end Reports
+
 variable [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] [Fintype H]
   (dep : Deployment H R) (la : ℕ+) (c : Weights)
   {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
@@ -226,6 +485,61 @@ local notation "S" => unifiedTightSolution dep la c kn
 local notation "W" => unifiedWorld dep
 local notation "ho" => handoverStep dep la c hk
 local notation "sender" => fun p => senderAt dep la c kn ((W) p)
+
+/-! ## Receiver service on the issued trajectory -/
+
+/-- Price on the issued trajectory including the unmodelled rejections
+and restart skips. Only the union of the two windows is replaced. -/
+def withJoint (p : U) (r : Fin R) (K : ℕ) (slots : ℝ) : ℝ :=
+  otherOpportunity dep la c hk true p r K + c.missed * slots +
+    c.missed * Gap.skips K ((S).plays ((W) p) la r)
+
+/-- Any prediction of the delivery count and the guard fraction may be
+used. These are the implemented receiver tests, with no assumptions on
+their accuracy or dependence, on every prefix and every world. -/
+theorem receiver_refill (p : U) (r : Fin R) (K : ℕ) (b f : ℝ) :
+    let B := Gap.occurrences K (missingWindow dep la c hk p r)
+    let D := Gap.occurrences K (switchWindow dep la c hk p r)
+    |receiverLossAt dep la c hk p r K - withJoint dep la c hk p r K (jointEstimate K b f)| ≤
+      c.missed * jointError K b f B D := by
+  intro B D
+  have hu : Gap.occurrences K (serviceWindow dep la c hk true p r) ∈
+      Set.Icc (max B D) (min (K : ℝ) (B+D)) := by
+    exact joint_slots K (missingWindow dep la c hk p r) (switchWindow dep la c hk p r)
+  have he := joint_error b f hu
+  rw [deliveryService_eq dep la c hk true,deliveryService,withJoint,add_sub_add_right_eq_sub,
+    add_sub_add_left_eq_sub,← mul_sub, abs_mul, abs_of_nonneg c.missed.coe_nonneg]
+  exact mul_le_mul_of_nonneg_left he c.missed.coe_nonneg
+
+/-- Evaluate a delivery count and a guard fraction for each prefix.
+The two observed counts enter only the assessment, never the
+sender's decision. -/
+def jointPrice (predict : U → Fin R → ℕ → ℝ × ℝ) (p : U) (r : Fin R) (K : ℕ) : ℝ × ℝ :=
+  let b := (predict p r K).1
+  let f := (predict p r K).2
+  let B := Gap.occurrences K (missingWindow dep la c hk p r)
+  let D := Gap.occurrences K (switchWindow dep la c hk p r)
+  let mid := withJoint dep la c hk p r K (jointEstimate K b f)
+  let err := (c.missed : ℝ) * jointError K b f B D
+  (mid - err, mid + err)
+
+/-- Bracket the full-prior service term of the receiver comparison
+with the same prefix assessment at every horizon. -/
+theorem serviceExcessRate_refill (predict : U → Fin R → ℕ → ℝ × ℝ) :
+    let q := jointPrice dep la c hk predict
+    serviceExcessRate dep la c (kn := kn) ∈ Set.Icc
+      (servicePriceRate dep (fun p r K => (q p r K).1))
+      (servicePriceRate dep (fun p r K => (q p r K).2)) := by
+  intro q
+  have hw (p : U) (r : Fin R) (K : ℕ) :
+      receiverLossAt dep la c hk p r K ∈ Set.Icc (q p r K).1 (q p r K).2 := by
+    let b := (predict p r K).1
+    let f := (predict p r K).2
+    have h := abs_sub_le_iff.mp (receiver_refill dep la c hk p r K b f)
+    exact ⟨sub_le_comm.mp h.2,sub_le_iff_le_add'.mp h.1⟩
+  rw [serviceExcessRate_eq dep la c hk]
+  exact ⟨servicePriceRate_mono dep (g := receiverLossAt dep la c hk) (fun p r K => (hw p r K).1),
+    servicePriceRate_mono dep (f := receiverLossAt dep la c hk) (fun p r K => (hw p r K).2)⟩
 
 variable (b : ℕ)
 
@@ -337,13 +651,12 @@ theorem information_le :
 local notation "M" => (c.missed : ℝ) * dep.rate
 local notation "obs" => snapshot dep la c hk b
 
-/-- Convert group prices to per-speaker costs. Clip only the budget
-assigned to this term. Excess above the cap stays in the posterior bill. -/
+/-- The selected group regret per speaker, scaled by exposure. -/
 def allowance (e : ℝ≥0) (p : U) : ℝ :=
   let u := (obs) p
   let a := band (cfg) (tp) u
   if eligible (cfg) (tp) u then
-    e * min (M) (worst (preferRevision a) a / (max 1 R : ℕ)) else 0
+    e * (worst (preferRevision a) a / (max 1 R : ℕ)) else 0
 
 theorem allowance_observable (e : ℝ≥0) :
     Measurable[information dep la c hk b] (allowance dep la c hk b e) := by
@@ -354,13 +667,13 @@ theorem allowance_observable (e : ℝ≥0) :
   have ha := h.2.comp hm
   unfold allowance
   simp only [minimax]
-  exact Measurable.ite (hm h.1) (measurable_const.mul (measurable_const.min
-    (((measurable_const.max ha.fst.neg).min (measurable_const.max ha.snd)).div_const _)))
+  exact Measurable.ite (hm h.1) (measurable_const.mul
+    (((measurable_const.max ha.fst.neg).min (measurable_const.max ha.snd)).div_const _))
     measurable_const
 
 theorem allowance_bounds (e : ℝ≥0) (p : U) :
     allowance dep la c hk b e p ∈ Set.Icc 0
-      (if rolled dep la c hk b p then e * (M) else 0) := by
+      (if rolled dep la c hk b p then e * ((M) * reviewFactor R) else 0) := by
   have h := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
   simp only [allowance,minimax]
   by_cases he : eligible (cfg) (tp) ((obs) p)
@@ -370,11 +683,17 @@ theorem allowance_bounds (e : ℝ≥0) (p : U) :
       rw [snapshot,ite_eq_right hn] at he
       exact (Nat.lt_irrefl 0) he.1
     rw [ite_eq_left (selected dep la c hk b hh).1]
-    exact ⟨mul_nonneg e.coe_nonneg (le_min h (div_nonneg
-        (le_min (le_max_left ..) (le_max_left ..)) (Nat.cast_nonneg _))),
-      mul_le_mul_of_nonneg_left (min_le_left ..) e.coe_nonneg⟩
+    have hw := worst_per_speaker (cfg) (tp) ((obs) p) he h
+      hk.maxLat_pos c.sync.coe_nonneg (drain_nonneg dep la c hk)
+    simp only [minimax] at hw
+    exact ⟨mul_nonneg e.coe_nonneg (div_nonneg
+        (le_min (le_max_left ..) (le_max_left ..)) (Nat.cast_nonneg _)),
+      mul_le_mul_of_nonneg_left hw e.coe_nonneg⟩
   rw [ite_eq_right he]
-  exact ⟨le_rfl,by split <;> first | exact mul_nonneg e.coe_nonneg h | exact le_rfl⟩
+  refine ⟨le_rfl, ?_⟩
+  split
+  · exact mul_nonneg e.coe_nonneg (mul_nonneg h reviewFactor_nonneg)
+  · exact le_rfl
 
 /-- The half-width comparison on the live decision without conditioning
 the prior on any review. Off a review the ambiguity charge is zero. -/
@@ -384,8 +703,8 @@ theorem allowance_le_width (e : ℝ≥0) (p : U) :
   by_cases hh : here dep la c hk b p
   · simp only [allowance,snapshot,hh,↓reduceIte,reviewed,true_and]
     split
-    · exact mul_le_mul_of_nonneg_left ((min_le_right ..).trans
-        (div_le_div_of_nonneg_right (worst_le_half ..) (Nat.cast_nonneg _))) e.coe_nonneg
+    · exact mul_le_mul_of_nonneg_left
+        (div_le_div_of_nonneg_right (worst_le_half ..) (Nat.cast_nonneg _)) e.coe_nonneg
     · exact le_rfl
   · have he : ¬ eligible (cfg) (tp) ((obs) p) := by
       intro h
@@ -396,25 +715,47 @@ theorem allowance_le_width (e : ℝ≥0) (p : U) :
 def risk (e : ℝ≥0) : ℝ≥0∞ :=
   ∫⁻ p, ENNReal.ofReal (allowance dep la c hk b e p) ∂unifiedMeasure
 
+/-- The expected charge for a review is bounded by the unresolved
+mass of the reported bins, including the renewal-adjusted model share.
+Both commands are evaluated on the same retained reports. -/
+theorem risk_le_reports (e : ℝ≥0) :
+    risk dep la c hk b e ≤ ∫⁻ p, ENNReal.ofReal (if reviewed dep la c hk b p then
+      e * (((M) * ∑ r, reviewShare (cfg) (tp) ((A) p) r) / (max 1 R : ℕ)) else 0) ∂unifiedMeasure := by
+  refine lintegral_mono fun p => ENNReal.ofReal_le_ofReal
+    ((allowance_le_width dep la c hk b e p).trans ?_)
+  split
+  · refine mul_le_mul_of_nonneg_left (div_le_div_of_nonneg_right ?_ (Nat.cast_nonneg _))
+      e.coe_nonneg
+    rw [sum_div,mul_sum]
+    exact sum_le_sum fun r _ => (review_width (cfg) (tp) ((A) p) r
+      (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)).1
+  · exact le_rfl
+
 /-- The sum of the actual ambiguity charges is bounded independently
 of the horizon. The cap is coarse for the full stream. -/
 theorem risk_uniform (B : ℕ) (α : ℝ≥0) :
     ∑ j ∈ range B, risk dep la c hk j (exposure dep kn B α) ≤
-      α * c.missed * ENNReal.ofReal dep.rate := by
+      α * c.missed * ENNReal.ofReal dep.rate * ENNReal.ofReal (reviewFactor R) := by
   let e := exposure dep kn B α
   let f := fun j p => ENNReal.ofReal (allowance dep la c hk j e p)
   have hm (j) : Measurable (f j) := ENNReal.measurable_ofReal.comp
     ((allowance_observable dep la c hk j e).mono (information_le dep la c hk j) le_rfl)
   unfold risk
   rw [← lintegral_finsetSum (f := f) _ (fun j _ => hm j)]
-  refine le_trans ?_ (normalizeExposure dep c hk B α)
+  have hx : ENNReal.ofReal (rounds dep kn B * (e * ((M) * reviewFactor R))) ≤
+      α * c.missed * ENNReal.ofReal dep.rate * ENNReal.ofReal (reviewFactor R) := by
+    rw [← mul_assoc (e : ℝ),← mul_assoc (rounds dep kn B),ENNReal.ofReal_mul' reviewFactor_nonneg]
+    exact mul_le_mul_left (normalizeExposure dep c hk B α) _
+  refine le_trans ?_ hx
   refine (lintegral_mono (g := fun _ => ENNReal.ofReal
-    (rounds dep kn B * (e * (M)))) ?_).trans (by rw [lintegral_const, measure_univ, mul_one])
+    (rounds dep kn B * (e * ((M) * reviewFactor R)))) ?_).trans
+    (by rw [lintegral_const, measure_univ, mul_one])
   intro p
   dsimp only [f]
   rw [← ENNReal.ofReal_sum_of_nonneg (fun j _ => (allowance_bounds dep la c hk j e p).1)]
   exact ENNReal.ofReal_le_ofReal (sum_rolled dep la c hk p B e
-    (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) _ (fun j => (allowance_bounds dep la c hk j e p).2))
+    (mul_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) reviewFactor_nonneg) _
+    (fun j => (allowance_bounds dep la c hk j e p).2))
 
 /-! ## A choice in the networked Bellman comparison -/
 
@@ -586,5 +927,19 @@ theorem excess_le_revision (B : ℕ → ℕ) (α : ℝ≥0) {Msg : Type} {τ : C
       ∑ j ∈ range (B k), risk dep la c hk j (exposure dep kn (B k) α)) atTop :=
   (excess_le_losses dep la c L hk B hτ).trans (limsup_le_limsup
     (Eventually.of_forall fun k => (horizon dep la c hk L k (B k) α).2))
+
+/-- Explicit contribution of the review ambiguity to the unconditioned
+infinite-horizon comparison. This does not control the posterior
+forecast error still present in `remaining`. -/
+theorem excess_le_review_limit (B : ℕ → ℕ) (α : ℝ≥0) {Msg : Type} {τ : CodedSolution H R Msg}
+    (hτ : UnifiedCompared dep la c kn.speedBound Msg τ) :
+    (S).avgExpectedCost unifiedMeasure (W) la c -
+      τ.leastExpectedCost unifiedMeasure (W) la c ≤
+    limsup (fun k => remaining dep la c hk L k (B k) α) atTop +
+      α * c.missed * ENNReal.ofReal dep.rate * ENNReal.ofReal (reviewFactor R) := by
+  refine (excess_le_revision dep la c hk L B α hτ).trans ?_
+  exact (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
+    (limsup_le_of_le (by isBoundedDefault)
+      (Eventually.of_forall fun k => risk_uniform dep la c hk (B k) α)))
 
 end Unisono.Solutions.Tight.Bellman.Timer.Revision

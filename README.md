@@ -1723,7 +1723,19 @@ savings from that increase in weighted cost per second across the
 group. `reviewAccepted=false` leaves the switch frame unchanged.
 The [fractional delay bound](docs/theorems.md#holding-a-delay-between-two-grid-points)
 separates the uncertainty within a bin from the error in forecasting
-what the speakers will actually play.
+what the speakers will actually play. A proposed increase lands on
+the delivery grid for at least one speaker. With two speakers, at
+most three of the four deadlines in this comparison can lie between
+grid points. This limits the forecast regret to three quarters of
+the nominal miss price per speaker. The actual price may lie outside
+the forecast interval.
+
+The [receiver calculation](docs/theorems.md#overlap-between-delivery-and-refill)
+counts each silent output once even when the audio is late and the
+timing guard rejects the slot during a refill. Extending the sender's
+review to every increase and crediting predicted overlap made four
+of 64 replay scores worse and improved none. The sender retains the
+rule above.
 
 With `--windows --trace-levels`, the next packet tests one part of
 that prediction. `deliveryShift` tells you how much the benefit of

@@ -18,8 +18,10 @@ charges for packet and queue failures, use the longer history of
 `e44b33f` or the specific revisions identified with those experiments.
 Their numerical values can change with the history length.
 
-**Replay versions.** The [fractional delay review](#holding-a-delay-between-two-grid-points)
-records replays with the new sender rule. The 64-draw HiFi tables and
+**Replay versions.** The [refill experiment](#overlap-between-delivery-and-refill)
+compares a rejected change with the sender at `5d9f890`. The current
+sender retains the [fractional delay review](#holding-a-delay-between-two-grid-points).
+The 64-draw HiFi tables and
 the counts of 320 timer commitments in the older analyses below
 predate that rule. The [scheduled copy comparison](#timing-a-copy-before-feedback),
 the Video buffer examples and the four-profile reading balance below
@@ -3495,22 +3497,122 @@ input. Later choices are reoptimized.
 
 For each pair of continuations, z is the conditional expected saving
 in clipped stream cost given the sender's two retained states. Let a be
-the smaller forecast regret per speaker, capped at the nominal silence
-price and scaled by the allocated exposure. It vanishes outside a
-review. `pair_bounds` charges the positive part of z − a and credits the
-negative part of z on the same pair before optimizing. The unpaid part
+the smaller forecast regret per speaker scaled by the allocated
+exposure. It vanishes outside a review. `pair_bounds` charges the
+positive part of z − a and credits the negative part of z on the
+same pair before optimizing. The unpaid part
 of the paired price is at most E[a]. `between_bounds` preserves both
 outside terms of the Bellman comparison. `horizon` and
 `excess_le_revision` carry the resulting price to the full-prior
 comparison with every admissible competitor.
 
-A completed round uses at least one round duration of captured audio,
-including when the command stays put. With exposure α divided by the
-maximum number of rounds, `risk_uniform` bounds the sum of E[a] by
-α times the miss weight times the nominal sample rate at every horizon.
-The posterior correction changes with α. Setting α to zero puts the
-whole cost back in that correction. Its size, and the gap to the best
-streaming policy, remain open.
+##### How much can the delivery bins cost?
+
+Put M = miss weight × nominal sample rate. At a deadline between two
+grid points, let n count the reported blocks in the retained window,
+including unrecovered blocks. Let k be the effective model count
+from `forecastBlocks` (at least one) and
+Δ the reduction in the empirical miss count from the lower grid point
+to the upper one. The sender prices the deadline at a share v of M
+after allowing for saved latency and late tracking cost on missed
+slots. The width contributed by this deadline is at most
+
+    M × v × (Δ + k) / (n + k).
+
+The same reports price both endpoints. Blocks missing both deadlines
+cancel. Both model contributions lie in [0, k/(n+k)], so their
+difference costs at most one model share. `report_change` and
+`report_width` prove this with the actual renewal adjustment, including
+when the report history is empty. A grid point contributes zero width.
+`risk_le_reports` uses the full-prior expectation of this bound for
+the old and new deadlines of each changed speaker.
+
+There is also a uniform bound. A review requires an increase from a
+delay inside a bin. The continuous adjustment limits descent and
+cannot produce that increase. The proposed delay for at least one
+speaker must therefore be a grid point (`rise_on_grid`). Among R
+speakers at most 2R − 1 endpoints can contribute width. Each costs
+at most M. After taking half the width and averaging over speakers,
+the regret before scaling is bounded by M × (1 − 1/(2R)) for R ≥ 1.
+With no speakers the review never fires.
+
+Each completed round consumes at least one round duration of capture,
+including when the command stays put. With total exposure α divided
+by the maximum number of rounds, `risk_uniform` bounds the sum of E[a]
+at every horizon. `excess_le_review_limit` gives the resulting comparison
+against every admissible policy on the full prior.
+
+    excess cost ≤ limsup of remaining costs + α M × (1 − 1/(2 max(1, R))).
+
+The previous analysis clipped each review allowance at the nominal
+miss price. This proof removes the clip. For two speakers the uniform
+coefficient drops from 1 to 3/4. The remaining costs include the error
+of the posterior comparison and change with α. Setting α to zero puts
+the entire price back in those costs. There is no corresponding claim
+of a 25% improvement in playback or in the full optimality gap.
+
+##### Overlap between delivery and refill
+
+The implemented receiver can reject a slot because its audio is
+unavailable, because it falls in the guard gap during a buffer
+increase, or both. The union counts that slot once. If five of eight
+slots lack audio and four fall in the guard gap, at least one slot
+overlaps. The union contains between five and eight slots.
+
+For K output slots, let B and D count these two events. Suppose b is
+a forecast of B in slots and f is the forecast fraction in the guard
+gap. The interval for the union given the predicted counts is
+[max(b, K f), min(K, b + K f)]. `receiver_refill` substitutes the
+midpoint for the realized union inside `receiverLossAt`. The absolute
+error in slots is at most
+
+    |B − b| + |D − K f| + min(b, K − b, K f, K − K f) / 2.
+
+Only the last term is uncertainty about overlap. It is at most K/4,
+and vanishes if either event is certain or impossible. Multiply by
+the miss weight to convert to cost. Other rejections and source skips
+keep their realized prices. `serviceExcessRate_refill` carries both
+sides through speaker averaging, the full prior and the long-run
+limit. The two prediction errors remain open. This measures service
+on the issued trajectory. An alternative command can also change
+future requests and which positions are playable.
+
+**Rejected change to the sender.** A native Lean trial compared every
+proposed increase with holding. It used the discounted rise from
+`transitionPrice` divided by the round duration, limited to [0, 1],
+as f. It credited the possible overlap in the net miss price at the
+longer delay and kept the speed reserve and cost of carrying the
+delay. This combined two changes, widening the review trigger and
+changing the price. The results do not isolate their individual effects.
+
+The trial used the [same 64 warmed replays](#did-the-closer-weight-improve-playback)
+as `5d9f890`, eight profiles on eight shared histories. It increased
+loss in four runs and improved none. The other 60 matched to six
+decimals. The table shows cost per speaker-second with each profile's
+own weights.
+
+| Profile and seed | Retained | Trial | Largest change in cost |
+|---|---:|---:|---|
+| Unit 7 | 0.103 | 59.190 | Misses +59.125 |
+| Live 6 | 417.427 | 440.731 | Latency +23.054 |
+| Smooth 6 | 417.867 | 440.815 | Latency +22.899 |
+| LipSync 0 | 10,676.663 | 10,677.490 | Tracking +0.864 |
+
+On Unit 7 the trial held 64.8 ms through the 40 s review. The
+forecast interval favored holding throughout. The trial lost 776
+slots at one speaker and 643 at the other, all to missing audio.
+The retained controller lost none. The other three changes left
+miss counts unchanged. Eight cold starts and the HiFi stress replay
+also had unchanged playback reports.
+
+The retained rule reviewed 16 proposals at report timers and held
+five. Its largest forecast regret was 51.42 per speaker-second on
+HiFi seed 0 at 50.035468 s. The [earlier choice before the long
+shortage](#what-happened-before-the-longest-hifi-gap) offered no rise
+for this rule to review. Neither a tighter interval nor a better
+choice within it can recover an option the sender never considered.
+These are finite Float observations. The current full-prior
+[cost bounds](#which-probes-cover-playback) still exceed silence.
 
 ##### Eight profiles on the same eight draws
 
