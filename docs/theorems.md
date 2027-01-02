@@ -9584,12 +9584,58 @@ For each frame sum the pair maxima, then take the smaller of that
 sum and the separate room bound. Different pairs can require conflicting
 delays for a shared listener, so the pair sum can be larger. With one
 speaker keep the separate bound. Weight these minima by capture
-duration and sum to obtain Qₜ. [`Readout.reading_rate_le`](../lean/Unisono/Bellman/Readout.lean)
+duration and sum to obtain Qₜ,local.
+
+**How does clock estimation enter the loss?** Let s be the request
+time of the block containing the right endpoint k of the first crossing.
+Let f be the sample rate, o the receiver's estimate of its device origin
+and (α, β) the affine map used by the playback guard. The signed error
+in seconds, with the sign chosen to correct the guard prediction, is
+
+    offset(s) = sender clock at s − receiver clock at s
+    correction(k) = α + β k/f − (o + k/f)
+    δ = offset(s) − correction(k)
+
+The receiver sees the correction. Only the proof and offline evaluation
+use the true offset. Adding δ to z replaces the affine prediction by
+the relative offset at this request while retaining the actual position
+chosen by the controller. With E = exp(maxClockLogRate),
+[`offsetAtRequest_le`](../lean/Unisono/Bellman/ClockBand.lean) bounds the
+remaining relative clock drift until output by
+
+    r = (E² − 1) E² (speaker lead + output block duration)
+
+Use r = 0 on the sending host. The new interval has center z + δ and
+radius E (r + (E − 1) |z + δ|) + E/f. Intersect it with the original
+interval by the same rule as above. The device charge D is unchanged.
+
+For two listeners let g be the difference of the guard predictions and
+e the difference of their δ values. Their corrected difference is g + e.
+[`worst_decomposition`](../lean/Unisono/Bellman/PairTiming.lean) gives the
+sync square in the maximizing pair cost. If the maximizing delays differ
+by g + e + v, the square is
+
+    g² + e² + 2 g e + 2 (g + e) v + v².
+
+The first three terms are reported by `RequestReading` as `controlMs2`,
+`estimationMs2` and `interactionMs2`. Their sum is `spreadMs2`. The row
+weights unordered pairs by capture duration and divides by R² and the
+window duration. It excludes absent pairs. The last two terms account
+for moving to the maximizing delays. Latency and tracking use those
+same delays. Neither interaction is assumed to average to zero.
+This accounts for a fixed playback trajectory. Changing the estimator
+can change which frames are played and where the controller places
+them, so a lower mean squared clock error alone cannot certify a lower
+total loss.
+
+Take the minimum of the local charge and the new pair sum **on each
+frame** before accumulating by capture duration to get Qₜ. With one
+speaker keep the local charge. [`Readout.reading_rate_le`](../lean/Unisono/Bellman/Readout.lean)
 gives a coarse finiteness bound using the receiver guard, clock error
-cap and prior second moment of the target. [`RequestBuffer.reading_rates_le`](../lean/Unisono/Bellman/RequestBuffer.lean)
-proves the expected long-run debit cannot increase and the credit
-cannot decrease when replacing Qₜ,separate by Qₜ. No strict gain is
-assumed. The extra work is quadratic in R in the offline evaluator.
+cap and prior second moment of the target. [`RequestBuffer.reading_rates_le_local`](../lean/Unisono/Bellman/RequestBuffer.lean)
+proves the full-prior long-run debit cannot increase and the credit
+cannot decrease when replacing Qₜ,local by Qₜ. The extra work is
+quadratic in R in the offline evaluator. The receiver does no extra work.
 
 Use Qₜ in place of Q in `clockBalance` above. Let U_read and V_read
 be the resulting upper rate of `due` and lower rate of `spare`.
@@ -9645,8 +9691,8 @@ lean/.lake/build/bin/unified-eval --proof-prior --profile Video \
 ```
 
 `ReadingPrice` reports the three terms of the separate charge.
-`JointReading` compares that total with Qₜ per second.
-`ReadingBalance` applies Qₜ to the same service and playback events
+`JointReading` compares that total with Qₜ,local per second.
+`ReadingBalance` applies Qₜ,local to the same service and playback events
 as `ClockBalance`. Compare the **measured silent fraction** from
 `OutputGaps` with the unpaid charge. These finite draws do not
 estimate the long-run error with a known precision.
@@ -9712,6 +9758,55 @@ The separate device allowance remains. With this different transit
 allowance even the largest reading budget is negative (−7,533.77
 units/s), so a proof of savings would need spare credit or a lower
 fixed charge. This tilted draw gives no estimate of failure frequency.
+
+#### Signed clock errors on the same playback
+
+`RequestReading` compares Qₜ,local with Qₜ. `RequestBalance` uses Qₜ for
+the corresponding debit and credit. Here is one startup draw per
+profile, with the same seed, hardware and prior in all eight runs.
+Each row compares two proof calculations on one trajectory.
+
+```sh
+lean/.lake/build/bin/unified-eval --proof-prior --profile HiFi \
+  --warm 0 --history 0 --seed 0 --runs 1 --seconds 12 --drain 3 --windows
+```
+
+| Profile | Local charge/s | With request errors/s | Control (ms²) | Estimation (ms²) | Interaction (ms²) | Spread (ms²) |
+|---|---:|---:|---:|---:|---:|---:|
+| Unit | 1.051 | 1.043 | 0.00837 | 0.00869 | −0.01073 | 0.00633 |
+| HiFi | 2,125.73 | 128.90 | 0.00167 | 0.01227 | 0.00201 | 0.01594 |
+| Live | 671.91 | 335.25 | 0.03997 | 0.07640 | −0.08795 | 0.02842 |
+| LipSync | 727.19 | 397.95 | 0.00621 | 0.01194 | 0.00088 | 0.01903 |
+| Monitor | 4,629.27 | 4,313.76 | 0.00529 | 0.02527 | −0.00462 | 0.02594 |
+| Video | 6,411.06 | 4,757.35 | 0.00207 | 0.01485 | −0.00091 | 0.01601 |
+| Smooth | 674.03 | 335.49 | 0.04405 | 0.07640 | −0.08714 | 0.03331 |
+| Stage | 16,561.98 | 15,728.08 | 0.00212 | 0.01484 | −0.00088 | 0.01608 |
+
+At 160 ms and gate 2/7 the HiFi replay already had zero due.
+The reduced charge increased spare credit from 45,834.13 to 47,830.97
+units/s. Playback still missed 69,443 of 1,132,566 output samples
+(6.13%). Each speaker had a single silent run. In 64,163 slots the
+first target was still before the start of the stream. The remaining
+5,280 slots lacked fresh synchronization. This example shows why the
+balance alone cannot measure playback quality.
+
+On the same HiFi command with `--warm 40 --seed 13 --net-tilt 3`,
+both speakers played continuously in the scored window. Mean latency
+on played frames was 2,013.83 ms. At 160 ms and gate 2/7 the charges
+in cost units/s were
+
+| Calculation | Timing | Due | Spare |
+|---|---:|---:|---:|
+| Local readings | 213,270.12 | 165,290.18 | 0 |
+| Including signed request errors | 3,374.99 | 0 | 44,604.95 |
+
+The 19.609 ms² of corrected spread came from 0.114 ms² of predicted
+spread, 20.517 ms² of estimation error and −1.022 ms² of interaction.
+The measured loss stayed at 1,396.97 units/s. The timing charges exclude
+the common device allowance. This is a single tilted draw before
+importance weighting. Proving savings still requires controlling the
+joint service and timing balance over the full prior, including draws
+with little playback credit.
 
 #### Playback opportunities on the warmed HiFi draws
 

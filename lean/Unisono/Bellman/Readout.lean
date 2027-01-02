@@ -14,8 +14,8 @@ For the first step covering a source frame, take the delay estimate
 tested by the guard at the right endpoint. Price synchronization about
 a common center of the estimates, latency at each receiver and tracking
 against the target of this very frame. The estimates use only request
-histories. Coverage, the common center and the true target are used in
-the analysis, never as additional inputs to a receiver.
+histories. Coverage, the common center, the true target and the signed
+error at the request are used only in the analysis.
 -/
 
 @[expose] public noncomputable section
@@ -894,13 +894,21 @@ private theorem separate_bill_le (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 <
   simp only [ENNReal.ofReal_coe_nnreal, mul_add, deviceBill]
   ac_rfl
 
+section Ranges
+variable (q : Fin R → ℕ → ℝ × ℝ)
+
+variable (kn) in
+private def coversError : Prop :=
+  ∀ (j : Fin R) {n : ℕ} (a : PlayedEndpoint (S) (W) la j n),
+    |ProbeBand.signedError dep la c p j a + (q j a.k).1| ≤ (q j a.k).2
+
 def heardRange (i : ℕ) (j : Fin R) : Option (ℝ × ℝ) :=
   ((W).playTime F j i).map fun _ =>
     let raw := (point p j i).getD (0,0)
-    delayRange raw (((adjusted j) i).getD raw)
+    delayRange raw ((adjustedSample dep la c hk p j (q j) i).getD raw)
 
-private theorem range_residual (i : ℕ) (j : Fin R) :
-    ∃ e, |e| ≤ dev j p i ∧ PairPrice.fits (heardRange dep la c hk p i j)
+private theorem range_residual (hq : coversError dep la c kn p q) (i : ℕ) (j : Fin R) :
+    ∃ e, |e| ≤ dev j p i ∧ PairPrice.fits (heardRange dep la c hk p q i j)
       (((W).latency F j i).map (· - e)) := by
   have hd : 0 ≤ dev j p i := by unfold deviceRead; positivity
   unfold World.latency heardRange
@@ -908,41 +916,75 @@ private theorem range_residual (i : ℕ) (j : Fin R) :
   | none => exact ⟨0, by rw [abs_zero]; exact hd, trivial⟩
   | some t =>
     obtain ⟨z,u,he,hz⟩ := error dep la c hk p j ht
-    obtain ⟨y,v,hs,hy⟩ := adjusted_error dep la c hk p j ht
+    obtain ⟨y,v,hs,hy⟩ := error_with dep la c hk p j (q j) (fun a => hq j a) ht
     simp only [he,hs,Option.getD_some,Option.map_some]
     exact delayRange_residual hd hz hy
 
-/-- Minimize once per source frame. The pair bound and the common
-center bound use exactly the same separate device charge. -/
-def readingBill (a b : ℝ) (i : ℕ) : ℝ≥0∞ :=
-  let old := separateBill dep la c hk p a b i
+def withPairs (a b : ℝ) (i : ℕ) (old : ℝ≥0∞) : ℝ≥0∞ :=
   if 2 ≤ R then min old (ENNReal.ofReal (Room.bound c a b ((W).target i)
-    (heardRange dep la c hk p i))) else old
+    (heardRange dep la c hk p q i))) else old
 
-private theorem reading_bill_le (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < b) (i : ℕ) :
-    bill dep la c kn p i ≤ deviceBill c a b (D p i) + readingBill dep la c hk p a b i := by
-  have old := separate_bill_le dep la c hk p hR ha hb i
-  simp only [readingBill]
+private theorem withPairs_le (a b : ℝ) (i : ℕ) (old : ℝ≥0∞) :
+    withPairs dep la c hk p q a b i old ≤ old := by
+  unfold withPairs
+  split
+  · exact min_le_left ..
+  exact le_rfl
+
+private theorem bill_le_withPairs (hq : coversError dep la c kn p q)
+    {a b : ℝ} (ha : 0 < a) (hb : 0 < b) (i : ℕ) {base : ℝ≥0∞}
+    (old : bill dep la c kn p i ≤ deviceBill c a b (D p i) + base) :
+    bill dep la c kn p i ≤ deviceBill c a b (D p i) + withPairs dep la c hk p q a b i base := by
+  unfold withPairs
   split
   · next hr =>
-    choose e hd he using range_residual dep la c hk p i
+    choose e hd he using range_residual dep la c hk p q hq i
     rw [← min_add_add_left]
     exact le_min old (Room.bill_le c (W) (F) i hr ha hb _ _ e hd he)
   exact old
 
+end Ranges
+
+local notation "localShifts" => (fun j => ProbeBand.slotAdjustment dep la c hk p j)
+local notation "requestShifts" => (fun j => ProbeBand.offsetAtRequest dep la c hk p j)
+
+/-- The timing budget using the two readings reconstructed from local events. -/
+def localBill (a b : ℝ) (i : ℕ) : ℝ≥0∞ :=
+  withPairs dep la c hk p localShifts a b i
+    (separateBill dep la c hk p a b i)
+
+/-- On each covered frame also allow the actual signed estimation error
+at the request and the drift to output. The common device charge is
+unchanged, so the minimum can be taken before summing over frames. -/
+def readingBill (a b : ℝ) (i : ℕ) : ℝ≥0∞ :=
+  withPairs dep la c hk p requestShifts a b i
+    (localBill dep la c hk p a b i)
+
+private theorem reading_bill_le (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < b) (i : ℕ) :
+    bill dep la c kn p i ≤ deviceBill c a b (D p i) + readingBill dep la c hk p a b i :=
+  bill_le_withPairs dep la c hk p requestShifts
+    (fun j {_} a => ProbeBand.offsetAtRequest_le dep la c hk p j a) ha hb i
+    (bill_le_withPairs dep la c hk p localShifts
+      (fun j {_} a => (ProbeBand.adjustment_le dep la c hk p j a).1) ha hb i
+      (separate_bill_le dep la c hk p hR ha hb i))
+
 def readingPrefix (a b : ℝ) (T : Time) (ω : UnifiedSpace H R) : ℝ≥0∞ :=
   (unifiedWorld dep ω).accruedFrames (readingBill dep la c hk ω a b) T
+
+theorem readingPrefix_le_local (a b T : ℝ) :
+    readingPrefix dep la c hk a b T p ≤
+      (W).accruedFrames (localBill dep la c hk p a b) T :=
+  (W).accruedFrames_mono (fun i => withPairs_le dep la c hk p
+    requestShifts a b i _) T
 
 /-- Both tests use the same heard frames, even for a partially
 covered block or an output erased by a late callback. -/
 theorem readingPrefix_le (a b T : ℝ) :
     readingPrefix dep la c hk a b T p ≤
       (W).accruedFrames (separateBill dep la c hk p a b) T := by
-  refine (W).accruedFrames_mono (fun i => ?_) T
-  simp only [readingBill]
-  split
-  · exact min_le_left ..
-  exact le_rfl
+  exact (readingPrefix_le_local dep la c hk p a b T).trans
+    ((W).accruedFrames_mono (fun i => withPairs_le dep la c hk p
+      localShifts a b i _) T)
 
 /-- A uniform finiteness bound for the receiver charge. Only the
 target requires a prior moment. The controller comparison instead

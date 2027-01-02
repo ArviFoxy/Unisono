@@ -642,11 +642,15 @@ def Window.firstScoredBlock (w : Window) (cap : Timeline) : Nat := Id.run do
   while start+1 < cap.starts.size && cap.starts[start]! < w.warm do start := start+1
   return start
 
-/-- Local input to the guard on one callback. Stored only for auditing. -/
+/-- Callback data for the offline audit. The last two fields are
+analysis inputs. Neither is passed to the running receiver. -/
 private structure LatencyInput where
   sp : Float × Float
   ref : Option (Nat × Float × Float)
   adjustment : Float × Float
+  orig : Float
+  requestOffset : Float
+  drift : Float
   deriving Inhabited
 
 /-- Playback is stored by output index. Negative values denote silence.
@@ -686,6 +690,8 @@ structure SpeakerScore where
   pathEnergy : Float := 0
   adjustedDelay : FloatArray := FloatArray.empty
   adjustedUncertainty : FloatArray := FloatArray.empty
+  requestDelay : FloatArray := FloatArray.empty
+  requestUncertainty : FloatArray := FloatArray.empty
   deriving Inhabited
 
 def SpeakerScore.crossed (s : SpeakerScore) (n : Nat) : Bool :=
@@ -709,6 +715,8 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   let mut uncertainty := FloatArray.empty
   let mut adjustedDelay := FloatArray.empty
   let mut adjustedUncertainty := FloatArray.empty
+  let mut requestDelay := FloatArray.empty
+  let mut requestUncertainty := FloatArray.empty
   let mut rough := 0.0
   let mut muted := 0
   let mut muteRuns := 0
@@ -812,6 +820,11 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
             uncertainty := uncertainty.push (0/0)
             adjustedDelay := adjustedDelay.push (0/0)
             adjustedUncertainty := adjustedUncertainty.push (0/0)
+            requestDelay := requestDelay.push (0/0)
+            requestUncertainty := requestUncertainty.push (0/0)
+          let atRequest := lat + Readout.requestShift rate (k+1) arg.sp arg.orig arg.requestOffset
+          requestDelay := requestDelay.set! n atRequest
+          requestUncertainty := requestUncertainty.set! n (Readout.uncertainty rate atRequest arg.drift)
           let z := lat + arg.adjustment.1
           adjustedDelay := adjustedDelay.set! n z
           adjustedUncertainty := adjustedUncertainty.set! n (Readout.uncertainty rate z arg.adjustment.2)
@@ -842,7 +855,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   return ⟨first,rough,muted,muteRuns,longestMute,skipped,breaks,exitBreak,charged,coveredSeconds,heardFrames,probeEnergy,
     receiverEnergy,excessEnergy,senderEnergy,atCeiling,delay,uncertainty,clock,drop,capSum,carry,
     valid && completed ≤ muted + carry,prefixMissed,prefixSkipped,prefixLast,ground,frameFrontier last,
-    directedAt,path,adjustedDelay,adjustedUncertainty⟩
+    directedAt,path,adjustedDelay,adjustedUncertainty,requestDelay,requestUncertainty⟩
 
 /-- Whole-frame check of the source advance inequality, including
 warm-up and excluding the drain. A restart can use an arbitrarily
@@ -893,6 +906,10 @@ structure Measured where
   refinedSpread : Float
   -- Combined receiver charge at the weights used for this run.
   jointReading : Float
+  -- Same control decisions, scored against signed offset errors at request time.
+  requestReading : Float
+  -- Pair error relative to the local forecasts, signed interaction and resulting spread.
+  requestParts : Float × Float × Float
   adjustedError : Float
   -- Offline only. The receiver never sees the physical crossing time.
   matched : Float × Float × Float
@@ -972,6 +989,10 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   let mut sharedSpread := 0.0
   let mut refinedSpread := 0.0
   let mut jointReading := 0.0
+  let mut requestReading := 0.0
+  let mut requestError := 0.0
+  let mut requestCross := 0.0
+  let mut requestSpread := 0.0
   let mut adjustedError := 0.0
   let mut pairControl := 0.0
   let mut pairError := 0.0
@@ -1011,6 +1032,11 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
               interaction := interaction + duration*c
               let z := speakers[i]!.adjustedDelay[n]! - speakers[j]!.adjustedDelay[n]!
               adjustedError := adjustedError + duration * square (x-y-z)
+              let gap := speakers[i]!.requestDelay[n]! - speakers[j]!.requestDelay[n]!
+              let (_,err,cross) := Readout.pairParts gap (speakers[i]!.delay[n]! - speakers[j]!.delay[n]!)
+              requestError := requestError + duration * err
+              requestCross := requestCross + duration * cross
+              requestSpread := requestSpread + duration * square gap
       let mut frameDelay := 0.0
       let mut frameTracking := 0.0
       let mid := Readout.center samples.toList
@@ -1034,8 +1060,14 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
       if let some (weights,a,b) := price then
         let heard := times.foldl (fun n x => if x.isSome then n + 1 else n) 0
         let shared := ProbeGrid.syncShare speakers.size heard * min frameSpread adjustedSpread
-        jointReading := jointReading + jointReadingPrice weights a b goal
+        let previous := jointReadingPrice weights a b goal
           shared frameDelay frameTracking samples adjusted duration
+        let atRequest := times.mapIdx fun i x =>
+          x.map fun _ => (speakers[i]!.requestDelay[n]!, speakers[i]!.requestUncertainty[n]!)
+        let corrected := jointReadingPrice weights a b goal
+          shared frameDelay frameTracking samples atRequest duration
+        jointReading := jointReading + previous
+        requestReading := requestReading + min previous corrected
     if speakers.size > 1 then
       let mut count := 0
       let mut first := 0.0
@@ -1081,7 +1113,9 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     speakers.foldl (fun total s => total + s.pendingFrames cap w) 0,propagation/dt,residual/dt,
     avg (·.coveredSeconds), pairSeconds, maxSeparation,
     (spread/denom, delay/denom, tracking/denom), sharedSpread/denom,
-    refinedSpread/denom, jointReading/dt, adjustedError/denom/speakers.size.toFloat,
+    refinedSpread/denom, jointReading/dt, requestReading/dt,
+    (requestError/denom/speakers.size.toFloat,requestCross/denom/speakers.size.toFloat,
+      requestSpread/denom/speakers.size.toFloat), adjustedError/denom/speakers.size.toFloat,
     (matchedSync/denom, matchedLatency/denom, matchedTracking/denom),
     errorSq/denom, estimateSpreadSq/denom,
     (pairControl/denom/speakers.size.toFloat,pairError/denom/speakers.size.toFloat,
@@ -5503,7 +5537,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           throw "Invalid sender probe allowance"
         senderRadii := senderRadii.modify r.val (·.push sr)
         let adj := ProbeBand.adjustment cfg params r b now orig sp bands[h]
-        latencyInputs := latencyInputs.modify r.val (·.push ⟨sp, rx.capRef, adj⟩)
+        let requestOffset := world.hosts[cfg.sender].clk.read t - now
+        let arm := Readout.requestDrift cfg r
+        latencyInputs := latencyInputs.modify r.val (·.push ⟨sp, rx.capRef, adj, orig, requestOffset, arm⟩)
         -- Only this audit sees the true clocks. Neither the interval
         -- nor the controller observes an output time or a true offset.
         for (k,_) in act.plays do
@@ -5514,6 +5550,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
             unless (correction-truth).abs ≤ narrow + 1e-9*(1+now.abs+orig.abs) do
               throw s!"Clock correction outside probe bound on speaker {r} at slot {k}"
             let tol := 1e-9*(1+now.abs+orig.abs)
+            let shift := Readout.requestShift cfg.rate k sp orig requestOffset
+            unless shift.isFinite && (correction-truth+shift).abs ≤ arm + tol do
+              throw s!"Relative clock drift escaped the callback on speaker {r} at slot {k}"
             unless adj.1.isFinite && adj.2.isFinite && adj.2 ≥ 0 && adj.1.abs + adj.2 ≤ width + tol &&
                 (correction+adj.1-truth).abs ≤ adj.2 + tol do
               throw s!"Adjusted clock interval failed on speaker {r} at slot {k}"
@@ -6009,6 +6048,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         covers result.costs.tracking t && covers result.errorSq s && covers result.estimateSpreadSq s do
       throw "First-cover estimates failed to bound the timing terms"
     let (a,b,c) := result.pairParts
+    let (err,cross,total) := result.requestParts
+    unless covers result.requestReading result.jointReading &&
+        [err,total].all (fun x => x.isFinite && 0 ≤ x) &&
+        (a+err+cross-total).abs ≤ 1e-10*(1+a+err) do
+      throw "Signed request errors failed to reproduce the pair spread"
     unless covers a result.estimateSpreadSq && covers b result.errorSq &&
         (a+b+c-result.costs.sync).abs ≤ 1e-10*(1+a+b) &&
         covers result.costs.sync (Readout.pairCeiling a b b) do
@@ -9523,7 +9567,8 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
       close (ProbeGrid.guardPath (1 : Float) 2 (3/4) 4 (-2)) 5)
     "pool only simultaneous clock allowances and apply the listening share before the guard"
   let xs := floats [-1,-1,-1,0,1,-1,0,1]
-  let args : Array LatencyInput := #[⟨(0,1), none, (0,2)⟩, ⟨(2,1), some (1,1,0), (0,1)⟩]
+  let args : Array LatencyInput := #[⟨(0,1), none, (0,2), 0,0,0⟩,
+    ⟨(2,1), some (1,1,0), (0,1), 0,0,0⟩]
   let w : Window := ⟨0,8,1⟩
   let measured (width : Float) :=
     let s := scoreSpeaker 1 line line xs w (floats [2,width]) args
@@ -9536,6 +9581,10 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
     "use the first cover's right callback, ignore missing peers in the center and retain room normalization"
 
   let one := scoreSpeaker 1 line line xs w (floats [2,1]) args
+  check (close one.requestDelay[0]! 3 && close one.requestDelay[1]! 3 &&
+      Readout.requestShift (2 : Float) 6 (7,1.5) 1 4 == -3.5 &&
+      Readout.requestShift (2 : Float) 0 (7,1.5) 1 4 != -3.5)
+    "subtract the signed error at the right slot, including its affine slope"
   -- Intersect [-4,4] with [1,7]. Omitting the swing loses the lower endpoint.
   let (shift,rad) := ProbeBand.recenter (4 : Float) 2 1 1 (some (5,7))
   check (shift == 2.5 && rad == 1.5 && (1-shift).abs ≤ rad &&
@@ -11062,6 +11111,7 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
     pairSeconds := new.pairSeconds, maxSeparation := new.maxSeparation,
     readout := new.readout, sharedSpread := new.sharedSpread
     refinedSpread := new.refinedSpread, jointReading := new.jointReading, adjustedError := new.adjustedError
+    requestReading := new.requestReading, requestParts := new.requestParts
     matched := new.matched, errorSq := new.errorSq, estimateSpreadSq := new.estimateSpreadSq,
     pairParts := new.pairParts, sharedClock := new.sharedClock, guardedClock := new.guardedClock}
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
@@ -12509,6 +12559,11 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
     s!"tracking={fmtF tracking 9} total={fmtF separate 9}")
   IO.println (s!"JointReading {label} seed={seed} separate={fmtF separate 9} " ++
     s!"combined={fmtF reading 9} reduction={fmtF (separate-reading) 9}")
+  let request := t.result.requestReading
+  let (err,cross,total) := t.result.requestParts
+  IO.println (s!"RequestReading {label} seed={seed} controlMs2={fmtF (1e6*t.result.pairParts.1) 9} " ++
+    s!"estimationMs2={fmtF (1e6*err) 9} interactionMs2={fmtF (1e6*cross) 9} " ++
+    s!"spreadMs2={fmtF (1e6*total) 9} previous={fmtF reading 9} combined={fmtF request 9}")
   for d in deadlines.filter (fun d => top / 2 ≤ d) do
     for i in [:pairs+1] do
       let mut full := 0
@@ -12614,6 +12669,13 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
         throw (IO.userError "Receiver estimates and service credits do not reconcile")
       IO.println (s!"ReadingBalance {label} seed={seed} deadlineMs={fmtF (1000*d) 6} gate={i+1}/{pairs+1} " ++
         s!"due={fmtF due 6} spare={fmtF spare 6} loose={fmtF loose 6}")
+      let owed := ProbeBand.shortfall service request credit
+      let left := ProbeBand.shortfall credit 0 (service+request)
+      unless le owed due && le spare left && owed*left == 0 &&
+          agrees (owed+credit) (left+service+request) do
+        throw (IO.userError "The request-time price worsened the joint balance")
+      IO.println (s!"RequestBalance {label} seed={seed} deadlineMs={fmtF (1000*d) 6} gate={i+1}/{pairs+1} " ++
+        s!"due={fmtF owed 6} spare={fmtF left 6}")
 
 /-- Measure the room total on a single draw. Take the positive part
 before any average across draws. A warm window counts only its own

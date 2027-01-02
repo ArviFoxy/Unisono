@@ -3884,6 +3884,20 @@ end ProbeGrid
 
 namespace Readout
 
+/-- Offline only. Subtract the signed error in the correction applied
+to this slot, relative to the clock offset at its request. The true
+offset is a target for estimation and never part of the receiver view. -/
+@[inline] def requestShift (rate : K) (k : Nat) (sp : K × K) (orig offset : K) : K :=
+  let est := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat k) (sDiv s1 rate)))
+  let localRead := sAdd orig (sDiv (AlgScalar.ofNat k) rate)
+  sSub offset (sSub est localRead)
+
+/-- Only relative drift between the callback and the last output
+can move the offset during a block. A local clock cancels exactly. -/
+def requestDrift (cfg : AlgConfig H R K) (r : Fin R) : K :=
+  if cfg.host r = cfg.sender then s0 else
+    sMul ProbeBand.drift (sMul ProbeBand.stretch (sAdd (cfg.speakerLead r) (cfg.outBlockDur r)))
+
 /-- The latency tested by stepAskedGuard at the rendered position x.
 Both timestamps and the affine correction are local to this request. -/
 @[inline] def delay (rate : K) (sp : K × K) (ref : Nat) (stamp : K) (k : Nat) (x : K) : K :=

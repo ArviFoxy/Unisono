@@ -1201,9 +1201,20 @@ at the same two delays for each pair of speakers. It checks the four
 corners of their delay intervals and keeps the smaller of the two
 room bounds on each frame. A speaker playing alone still pays delay
 and tracking. `ReadingBalance` combines the resulting timing charge
-with delivery and playback credit on the same draw. Lean proves that
-the unpaid rate can only fall and the credit rate can only rise.
-These are proof allowances calculated offline.
+with delivery and playback credit on the same draw.
+
+`RequestReading` asks how much of that allowance comes from uncertainty
+about the clocks. It uses the actual signed error in the receiver's
+clock estimate when it requested the block, then allows for drift
+until output. The difference between the two speakers' clock errors
+can either amplify or cancel the difference between their predicted
+delays. The `interactionMs2` column measures this effect. The true
+offset is available only to the offline analysis.
+
+`RequestBalance` keeps the smaller timing charge on each frame with
+the same delivery credit and device error allowance. Lean proves the
+long-run unpaid rate can only fall and the credit rate can only rise.
+The size of that improvement under the full prior is still unknown.
 Read `Playback` and `OutputGaps` for the actual score and silent slots.
 
 `ClockMidpoint` checks how much the receiver can infer from timestamps

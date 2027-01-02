@@ -153,6 +153,36 @@ theorem worst_isGreatest (hp : q.Nonneg) {l h m k : ℝ} (hl : l ≤ h) (hm : m 
   rw [← value_joint]
   exact q.value_le t hp hx hy
 
+/-- Expand the actual summand of `Room.bound` for two listeners. The
+signed request shifts change the predicted difference by their difference.
+Moving to the maximizing delays introduces one further interaction.
+All three objectives use the same maximizing delays. -/
+theorem worst_decomposition (hp : q.Nonneg) (raw₁ raw₂ shifted₁ shifted₂ : ℝ × ℝ) :
+    let left := delayRange raw₁ shifted₁
+    let right := delayRange raw₂ shifted₂
+    let forecast := raw₁.1 - raw₂.1
+    let corrected := shifted₁.1 - shifted₂.1
+    ∃ x ∈ Set.Icc left.1 left.2, ∃ y ∈ Set.Icc right.1 right.2,
+      let p := pairParts corrected forecast
+      let e := x - y - corrected
+      q.worst t (some left) (some right) =
+        q.sync * (p.1 + p.2.1 + p.2.2 + 2 * corrected * e + e^2) +
+          (q.single t x + q.single t y) := by
+  intro left right forecast corrected
+  have hl : left.1 ≤ left.2 := le_max_left ..
+  have hm : right.1 ≤ right.2 := le_max_left ..
+  obtain ⟨x,hx,y,hy,he⟩ := (q.worst_isGreatest t hp hl hm).1
+  refine ⟨x,hx,y,hy,?_⟩
+  dsimp only
+  change q.worst t (some (left.1,left.2)) (some (right.1,right.2)) = _
+  rw [← he, joint_eq]
+  congr 2
+  change (x - y)^2 = forecast * forecast +
+    (corrected - forecast) * (corrected - forecast) +
+    (forecast * (corrected - forecast) + forecast * (corrected - forecast)) +
+    2 * corrected * (x - y - corrected) + (x - y - corrected)^2
+  ring
+
 end PairPrice
 
 namespace Room

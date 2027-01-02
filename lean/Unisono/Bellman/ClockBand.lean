@@ -958,6 +958,22 @@ def slotAdjustment (k : ℕ) : ℝ × ℝ :=
     adjustment cfg tp j b now orig sp (events.foldl (update drift dep.sender) none))
     (requestView dep la c hk r k p)
 
+/-- Offline residual of the implemented affine correction. The estimator's
+target is the relative offset when the block was requested. Only the
+analysis can read the sender clock at that instant. -/
+def offsetAtRequest (k : ℕ) : ℝ × ℝ :=
+  let b := ((W).speaker r).blockOf k
+  let ref := (readAt) dep.sender (((W).speaker r).asked b)
+  readView dep la c kn (fun j _ now orig sp _ =>
+    (Readout.requestShift dep.rate k sp orig (ref - now), Readout.requestDrift cfg j))
+    (requestView dep la c hk r k p)
+
+omit [Fintype H] in
+private theorem request_block {n : ℕ} (a : Endpoint n) :
+    ((W).speaker r).blockOf a.k = a.b :=
+  le_antisymm (block_le (((W).speaker r).mem_blockOf a.k) a.inBlock le_rfl)
+    (block_le a.inBlock (((W).speaker r).mem_blockOf a.k) le_rfl)
+
 theorem requestView_eq {n : ℕ} (a : Endpoint n) :
     requestView dep la c hk r a.k p =
       ((S).states (W) la a.m).views (dep.host r) ++
@@ -967,12 +983,9 @@ theorem requestView_eq {n : ℕ} (a : Endpoint n) :
     (unifiedTightSolution_exists_asked_step dep la c hk p la r a.b)
   have hm : requestStep dep la c hk p r a.b = a.m :=
     asked_step_eq (S) (W) la hs he a.next a.requested
-  have hb : ((W).speaker r).blockOf a.k = a.b :=
-    le_antisymm (block_le (((W).speaker r).mem_blockOf a.k) a.inBlock le_rfl)
-      (block_le a.inBlock (((W).speaker r).mem_blockOf a.k) le_rfl)
   unfold requestView
   dsimp only
-  rw [hb, hm, asked_step_views (S) (W) la a.requested]
+  rw [request_block dep la c p r a, hm, asked_step_views (S) (W) la a.requested]
   exact Function.update_self ..
 
 theorem atSlot_eq {n : ℕ} (a : Endpoint n) :
@@ -983,6 +996,37 @@ theorem atSlot_eq {n : ℕ} (a : Endpoint n) :
   unfold endpoint atRequest
   rw [← hcnt]
   rfl
+
+/-- After charging the signed estimation error at the actual request,
+only the relative drift inside the callback remains. The estimate can
+have arbitrary bias and can depend on the entire delivery history. -/
+theorem offsetAtRequest_le {n : ℕ} (a : Endpoint n) :
+    let q := offsetAtRequest dep la c hk p r a.k
+    |signedError dep la c p r a + q.1| ≤ q.2 := by
+  let h := dep.host r
+  let t := ((W).speaker r).out a.k
+  let s := ((W).speaker r).asked a.b
+  let d := fun v => (readAt) dep.sender v - (readAt) h v
+  have hd : |d t - d s| ≤ Readout.requestDrift cfg r := by
+    rw [Readout.requestDrift]
+    by_cases hr : dep.host r = dep.sender
+    · rw [ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
+      simp only [d,h,hr,sub_self,abs_zero]
+      exact le_rfl
+    rw [ite_eq_right (show (cfg).host r ≠ (cfg).sender from hr)]
+    exact (offset_drift dep p h dep.sender (timely dep la c p r a).le).trans
+      (mul_le_mul_of_nonneg_left (sub_le_iff_le_add'.mpr (end_read dep la c p r a)) drift_nonneg)
+  let est := atRequest dep la c p r a fun _ _ orig sp =>
+    sp.1 + sp.2 * ((a.k : ℝ) * (1 / dep.rate)) - (orig + (a.k : ℝ) / dep.rate)
+  have eq : offsetAtRequest dep la c hk p r a.k = (d s - est, Readout.requestDrift cfg r) := by
+    unfold offsetAtRequest
+    rw [request_block dep la c p r a, requestView_eq dep la c hk p r a, readView,
+      List.getLast?_concat, List.dropLast_concat]
+    rfl
+  rw [eq]
+  change |est - d t + (d s - est)| ≤ _
+  rw [show est - d t + (d s - est) = d s - d t by abel, abs_sub_comm]
+  exact hd
 
 /-- The receiver's signed interval contains the correction needed at
 the selected endpoint, even across reordered probes. It also stays

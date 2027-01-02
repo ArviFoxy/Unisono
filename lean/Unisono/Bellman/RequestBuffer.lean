@@ -1893,6 +1893,19 @@ def clockCost := longRun fun s => ∫⁻ w,
 def clockCredit := Balance.earnedRate fun s w =>
   (clockBalance dep la c hk τs cuts s w timing).2
 
+private theorem clock_rates_mono {new old : Time → U → ℝ≥0∞} (h : ∀ s w, new s w ≤ old s w) :
+    clockCost dep la c hk τs cuts new ≤ clockCost dep la c hk τs cuts old ∧
+      clockCredit dep la c hk τs cuts old ≤ clockCredit dep la c hk τs cuts new := by
+  constructor
+  · refine limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right
+      (lintegral_mono fun w => ?_) _)
+    simp only [clockBalance]
+    exact tsub_le_tsub (add_le_add le_rfl (h s w)) le_rfl
+  refine liminf_le_liminf (Eventually.of_forall fun s => ENNReal.div_le_div_right
+    (lintegral_mono fun w => ?_) _)
+  simp only [clockBalance]
+  exact tsub_le_tsub le_rfl (add_le_add le_rfl (h s w))
+
 /-- Taking the better timing bound on each covered frame can only
 reduce the remaining debit and increase the credit. The signs are
 split before averaging under the full prior, as in the controller bound. -/
@@ -1903,15 +1916,20 @@ theorem reading_rates_le (a b : ℝ) :
     clockCost dep la c hk τs cuts new ≤ clockCost dep la c hk τs cuts old ∧
       clockCredit dep la c hk τs cuts old ≤ clockCredit dep la c hk τs cuts new := by
   intro old new
-  constructor
-  · refine limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right
-      (lintegral_mono fun w => ?_) _)
-    simp only [clockBalance]
-    exact tsub_le_tsub (add_le_add le_rfl (Readout.readingPrefix_le dep la c hk w a b s)) le_rfl
-  refine liminf_le_liminf (Eventually.of_forall fun s => ENNReal.div_le_div_right
-    (lintegral_mono fun w => ?_) _)
-  simp only [clockBalance]
-  exact tsub_le_tsub le_rfl (add_le_add le_rfl (Readout.readingPrefix_le dep la c hk w a b s))
+  exact clock_rates_mono dep la c hk τs cuts (new := new) (old := old)
+    (fun s w => Readout.readingPrefix_le dep la c hk w a b s)
+
+/-- Compare with the previous pair calculation using only local readings.
+The same service payments, gates and device allowance apply on both sides. -/
+theorem reading_rates_le_local (a b : ℝ) :
+    let old := fun s (w : U) =>
+      (W w).accruedFrames (Readout.localBill dep la c hk w a b) s
+    let new := Readout.readingPrefix dep la c hk a b
+    clockCost dep la c hk τs cuts new ≤ clockCost dep la c hk τs cuts old ∧
+      clockCredit dep la c hk τs cuts old ≤ clockCredit dep la c hk τs cuts new := by
+  intro old new
+  exact clock_rates_mono dep la c hk τs cuts (new := new) (old := old)
+    (fun s w => Readout.readingPrefix_le_local dep la c hk w a b s)
 
 private theorem heard_le_commands (j : Fin R) :
     ENNReal.ofReal (crossingSlots kn.speedBound (heardFrames dep la c kn p j t)) ≤
