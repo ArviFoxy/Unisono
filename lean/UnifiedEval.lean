@@ -908,6 +908,8 @@ structure Measured where
   jointReading : Float
   -- Same control decisions, scored against signed offset errors at request time.
   requestReading : Float
+  -- Timing above the value of first covers and the unused value, split per frame.
+  crossingBalance : Float × Float
   -- Pair error relative to the local forecasts, signed interaction and resulting spread.
   requestParts : Float × Float × Float
   adjustedError : Float
@@ -970,7 +972,7 @@ private def jointReadingPrice (c : EvalWeights Float) (a b goal spread delay tra
 
 def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     (w : Window) (offsets : Array Float) (budget : Option GuardBudget := none)
-    (price : Option (EvalWeights Float × Float × Float) := none) : Measured := Id.run do
+    (price : Option (EvalWeights Float × Float × Float × Float) := none) : Measured := Id.run do
   let mut propagation := 0.0
   let mut residual := 0.0
   let mut sync := 0.0
@@ -990,6 +992,8 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   let mut refinedSpread := 0.0
   let mut jointReading := 0.0
   let mut requestReading := 0.0
+  let mut overrun := 0.0
+  let mut saved := 0.0
   let mut requestError := 0.0
   let mut requestCross := 0.0
   let mut requestSpread := 0.0
@@ -1057,7 +1061,7 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
         tracking := tracking + duration * square de
         frameDelay := frameDelay + duration * dl
         frameTracking := frameTracking + duration * square de
-      if let some (weights,a,b) := price then
+      if let some (weights,a,b,speedBound) := price then
         let heard := times.foldl (fun n x => if x.isSome then n + 1 else n) 0
         let shared := ProbeGrid.syncShare speakers.size heard * min frameSpread adjustedSpread
         let previous := jointReadingPrice weights a b goal
@@ -1067,7 +1071,12 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
         let corrected := jointReadingPrice weights a b goal
           shared frameDelay frameTracking samples atRequest duration
         jointReading := jointReading + previous
-        requestReading := requestReading + min previous corrected
+        let charge := min previous corrected
+        requestReading := requestReading + charge
+        let credit := weights.missed / speakers.size.toFloat *
+          RequestBuffer.crossingSlots speedBound heard
+        overrun := overrun + max 0 (charge - credit)
+        saved := saved + max 0 (credit - charge)
     if speakers.size > 1 then
       let mut count := 0
       let mut first := 0.0
@@ -1113,7 +1122,7 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     speakers.foldl (fun total s => total + s.pendingFrames cap w) 0,propagation/dt,residual/dt,
     avg (·.coveredSeconds), pairSeconds, maxSeparation,
     (spread/denom, delay/denom, tracking/denom), sharedSpread/denom,
-    refinedSpread/denom, jointReading/dt, requestReading/dt,
+    refinedSpread/denom, jointReading/dt, requestReading/dt, (overrun/dt,saved/dt),
     (requestError/denom/speakers.size.toFloat,requestCross/denom/speakers.size.toFloat,
       requestSpread/denom/speakers.size.toFloat), adjustedError/denom/speakers.size.toFloat,
     (matchedSync/denom, matchedLatency/denom, matchedTracking/denom),
@@ -6080,7 +6089,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let budget := if timingAudit then some (guardBudget cfg params pairs travel) else none
   let price := if timingAudit then
     let (a,b,_) := readingSplit cfg params
-    some (params.weights,a,b)
+    some (params.weights,a,b,params.knobs.speedBound)
   else none
   let result := scoreTrace world.cap.line world.target scores w offsets budget price
   let (spread, delay, tracking) := result.readout
@@ -9714,6 +9723,16 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
   -- Each interval is [0,2]. The four joint prices are 8,10,10,4.
   -- Separately taking the three maxima would give 4 + 4 + 8.
   let jointWeights : EvalWeights Float := ⟨2,2,1,0,1⟩
+  let coverTest (tracking : Float) := scoreTrace line
+    (.path fun t => if t < 1 then 3 else 20) #[one,default] w #[0,0]
+    (price := some ({jointWeights with latency := 0, tracking, missed := 3},1,1,0.5))
+  let solo := coverTest 0
+  let mixedCost := coverTest 1
+  check (one.heardFrames == 2 && solo.crossingBalance.1 == 0 &&
+      close solo.crossingBalance.2 (2/8) && mixedCost.crossingBalance.1 > 0 &&
+      close (mixedCost.requestReading + mixedCost.crossingBalance.2)
+        (solo.crossingBalance.2 + mixedCost.crossingBalance.1))
+    "count a repeated crossing once, share credit across all speakers and scale only timing by duration"
   let price := Readout.pairPrice jointWeights 1 1 2
   let range := some (Readout.delayRange (1,1) (2,2))
   let inputs := #[some (1.0,1.0),some (1.0,1.0)]
@@ -11220,6 +11239,7 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
     readout := new.readout, sharedSpread := new.sharedSpread
     refinedSpread := new.refinedSpread, jointReading := new.jointReading, adjustedError := new.adjustedError
     requestReading := new.requestReading, requestParts := new.requestParts
+    crossingBalance := new.crossingBalance
     matched := new.matched, errorSq := new.errorSq, estimateSpreadSq := new.estimateSpreadSq,
     pairParts := new.pairParts, sharedClock := new.sharedClock, guardedClock := new.guardedClock}
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
@@ -11660,10 +11680,14 @@ private def reportAdmission (label : String) (cfg : AlgConfig (Fin H) R Float)
   IO.println (s!"{label} admission propagation /s short {fmtF short 9} tail {fmtF tail 9} " ++
     s!"sum {fmtF (short + tail) 9}, plus excess squared radius (requires positive miss price)")
 
-private def addOutputCosts (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+private def renderedCosts (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (c : EvalWeights Float) (timing : Float) : Float :=
   let jump := playbackRateCap c.missed cfg.rate * jumpShare p
-  timing + c.roughness * carriedRoughRate cfg p + jump + (serviceLimits cfg c).2
+  timing + c.roughness * carriedRoughRate cfg p + jump
+
+private def addOutputCosts (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (c : EvalWeights Float) (timing : Float) : Float :=
+  renderedCosts cfg p c timing + (serviceLimits cfg c).2
 
 /-- Joint non-sync cost with all jumps charged at the controller's cap.
 Used for both the probe comparison and the delivery deadline test. -/
@@ -12705,6 +12729,16 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
   IO.println (s!"RequestReading {label} seed={seed} controlMs2={fmtF (1e6*t.result.pairParts.1) 9} " ++
     s!"estimationMs2={fmtF (1e6*err) 9} interactionMs2={fmtF (1e6*cross) 9} " ++
     s!"spreadMs2={fmtF (1e6*total) 9} previous={fmtF reading 9} combined={fmtF request 9}")
+  let (excess,saved) := t.result.crossingBalance
+  let value := unitCost * RequestBuffer.crossingSlots p.knobs.speedBound
+    (t.gaps.map OutputGaps.heardFrames).sum
+  let threshold := renderedCosts cfg p p.weights fixed
+  unless [excess,saved,value,threshold].all (fun x => x.isFinite && 0 ≤ x) &&
+      le excess request && le saved value && agrees (request+saved) (value+excess) do
+    throw (IO.userError "First covers and timing costs do not balance")
+  IO.println (s!"CrossingBalance {label} seed={seed} value={fmtF value 9} " ++
+    s!"excess={fmtF excess 9} saved={fmtF saved 9} fixed={fmtF threshold 9} " ++
+    s!"margin={fmtF (saved-excess-threshold) 9} (window with long-run allowances)")
   for d in deadlines.filter (fun d => top / 2 ≤ d) do
     for i in [:pairs+1] do
       let mut full := 0
@@ -14476,6 +14510,9 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
   IO.println (s!"{label} reading price /s sync ratio {fmtF a 9} tracking ratio {fmtF b 9} " ++
     s!"device {fmtF sensor 9} including outputs {fmtF readFixed 9} " ++
     s!"before probes and clipping {fmtF beforeReading 9} (receiver balance open)")
+  IO.println (s!"{label} first covers /s fixed {fmtF (renderedCosts cfg params weights sensor) 9} " ++
+    s!"per speaker-frame {fmtF (missed / (max 1 R).toFloat * RequestBuffer.crossingSlots params.knobs.speedBound 1) 9} " ++
+    "(saved and excess rates open)")
   let (ratio,baseCost) := clockSplit cfg params
   let perMsSq := weights.sync * ProbeBand.receiverPart ratio 1e-6
   unless ratio.isFinite && 0 < ratio && baseCost.isFinite && 0 ≤ baseCost &&

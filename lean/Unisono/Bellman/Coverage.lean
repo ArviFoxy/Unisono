@@ -182,7 +182,28 @@ local notation "fee" => ENNReal.ofReal ((Prod.fst x+Prod.snd x)*M)
 local notation "edge" reserve:max =>
   (Prod.fst x*M*(slow*tightHardLatencyCap dep kn+(1+u)) + M*reserve)
 
-private theorem earned_plays (p : U) (t : Time) (r : Fin R) :
+omit [Fintype H] in
+variable (kn) in
+open Unisono.Spec.Streaming in
+/-- Double-count first covers by source frame or by speaker. -/
+theorem heard_eq (p : U) (j : Fin R) (T : Time) :
+    ((range (Nat.find (capture_end dep p T))).filter fun n => j ∈ ProbeGrid.active dep la c kn p n).card =
+      heardFrames dep la c kn p j T := by
+  let N := Nat.find (capture_end dep p T)
+  let f := (F p) j
+  have he : ((range N).filter fun n => j ∈ ProbeGrid.active dep la c kn p n) =
+      (range N).filter fun n => PlaysFrame f n := by
+    ext n
+    rw [mem_filter,mem_filter,ProbeGrid.active,ProbeGrid.mem_listeners]
+  change ((range N).filter fun n => j ∈ ProbeGrid.active dep la c kn p n).card = N - neverPlayed f N
+  rw [he,neverPlayed]
+  have hc : ((range N).filter fun n => PlaysFrame f n).card +
+      ((range N).filter fun n => ¬ PlaysFrame f n).card = N :=
+    (card_filter_add_card_filter_not (PlaysFrame f)).trans (card_range N)
+  omega
+
+/-- The credit after the callback check counts actual output samples. -/
+theorem earned_plays (p : U) (t : Time) (r : Fin R) :
     earnedAt dep la c hk false t p r = M *
       (∑ i ∈ range (speakerSampleCount dep p r t), if ((F p) r i).isSome then (1:ℝ) else 0) := by
   unfold earnedAt covered Gap.occurrences

@@ -283,24 +283,6 @@ def residual (T : Time) (ω : U) : ℝ≥0∞ :=
   overrun dep la c kn a T ω + spent dep la c kn cuts a T ω
 
 local notation "post" => residual dep la c kn cuts a
-local notation "playsAt" ω:max r:max => CodedSolution.plays (unifiedTightSolution dep la c kn) (W ω) la r
-
-private theorem heard_eq (T : Time) :
-    ((range (Nat.find (capture_end dep p T))).filter fun n => j ∈ live p n).card =
-      heardFrames dep la c kn p j T := by
-  let N := Nat.find (capture_end dep p T)
-  let f := playsAt p j
-  have he : ((range N).filter fun n => j ∈ live p n) =
-      (range N).filter fun n => PlaysFrame f n := by
-    ext n
-    rw [mem_filter,mem_filter,active,mem_listeners]
-  change ((range N).filter fun n => j ∈ live p n).card = N - neverPlayed f N
-  rw [he,neverPlayed]
-  have hc : ((range N).filter fun n => PlaysFrame f n).card +
-      ((range N).filter fun n => ¬ PlaysFrame f n).card = N :=
-    (card_filter_add_card_filter_not (PlaysFrame f)).trans (card_range N)
-  omega
-
 private theorem transfer_le (T : Time) :
     invR * (W p).accruedFrames (fun n => transfer p n) T ≤ spent dep la c kn cuts a T p := by
   refine mul_le_mul_right ?_ invR
@@ -317,7 +299,7 @@ private theorem transfer_le (T : Time) :
     _ = _ := by
       rw [sum_comm]
       refine sum_congr rfl fun r _ => ?_
-      rw [← sum_filter,sum_const,nsmul_eq_mul,heard_eq]
+      rw [← sum_filter,sum_const,nsmul_eq_mul,Coverage.heard_eq]
       rfl
 
 include hk in

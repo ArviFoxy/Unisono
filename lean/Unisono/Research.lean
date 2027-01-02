@@ -11,6 +11,7 @@ public import Unisono.Bellman.Revision
 public import Unisono.Bellman.HostPause
 public import Unisono.Bellman.Switch
 public import Unisono.Bellman.Transit
+public import Unisono.Bellman.CrossingBalance
 public import Unisono.Bellman.Retention
 public import Unisono.Bellman.ExperienceBound
 public import Unisono.Solutions.Adaptive.UnifiedTightRevisions

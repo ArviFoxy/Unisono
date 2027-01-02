@@ -1215,7 +1215,7 @@ local notation "W" p:max => unifiedWorld dep p
 local notation "F" p:max => CodedSolution.plays (S) (unifiedWorld dep p) la
 local notation "A" => roughRate dep la c kn
 
-private theorem measurable_rough (t : Time) :
+theorem measurable_rough (t : Time) :
     Measurable (fun p => c.roughness * (W p).accruedOutputs ((W p).roughnessCost (F p)) t) := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩

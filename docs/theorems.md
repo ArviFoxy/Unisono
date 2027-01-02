@@ -10287,6 +10287,104 @@ importance weighting. Proving savings still requires controlling the
 joint service and timing balance over the full prior, including draws
 with little playback credit.
 
+#### Paying for timing on each source frame
+
+How much synchronization, latency and tracking error can a frame
+afford before playing it costs more than the missed samples it saves?
+[`CrossingBalance`](../lean/Unisono/Bellman/CrossingBalance.lean)
+uses the same request readings as above. The calculation is offline.
+It changes neither the objective nor the receiver's decisions.
+
+For source frame i, let hᵢ count the speakers that play it. Let qᵢ be
+its contribution to Qₜ, including its capture duration. Let M be the
+price of a missed output sample, R the number of speakers and u the
+speed bound. For frames captured before T, compute
+
+    valueᵢ   = M × hᵢ / (R × (1 + u))
+    excessₜ  = Σᵢ max(0, qᵢ − valueᵢ)
+    savedₜ   = Σᵢ max(0, valueᵢ − qᵢ)
+    Qₜ + savedₜ = Σᵢ valueᵢ + excessₜ
+
+Only the first continuous crossing counts for each speaker. A fast
+step can cross two frames. Dividing by the maximum speed 1 + u
+converts the count to a conservative number of rendered output
+samples, up to a boundary at T. `value_le_rendered` bounds the
+total credit by the value of actual playback before T plus at most
+M × `crossingEdge`. This edge covers a final endpoint and the source
+frames that could still play during the drain. It is independent of
+T and vanishes after division by T in the limit. A command erased
+at the device earns no playback credit.
+
+Write Sₜ for the expected cost of silence on that prefix. E below
+is Lean's nonnegative lower integral under the entire `UnifiedWorld`
+law. It agrees with expectation for measurable quantities. The
+proof keeps the two integrals separate and needs no measurability
+assumption on the new positive parts.
+The fixed charge includes the device allowance D from the reading
+split, the bound on changes of speed and the extra skip bound.
+
+    J = limsupₜ max(0, Sₜ + E[excessₜ] − E[savedₜ]) / T
+    controller cost ≤ J + fixed
+    device floor + limsup of all Bellman losses ≤ J + fixed
+
+`controller_le_joint`, `settledBetween_le_joint` and
+`allLosses_le_joint` give these comparisons for arbitrary symbolic
+weights and positive reading split parameters. The same right side
+bounds the settled portion of `betweenLoss`. The loss comparison
+retains the hypotheses on the device floor witness. No rate of
+successful delivery or playback is assumed.
+
+The sum in J keeps both expectations on the same horizon.
+If X is the upper rate of expected excess and V the lower rate of
+expected unused credit, `jointRate_add_saved_le` gives
+
+    J + V ≤ silence cost + X
+    fixed + X < V  ⇒  controller cost < silence cost
+
+The excess is bounded by the receiver's timing charge, which has
+a finite rate by `Readout.reading_rate_le`. Even the upper rate of
+unused credit is bounded by silence. These facts establish finiteness.
+The strict inequality is open. The estimates using packet deadlines
+above can still help to prove coverage. Adding that credit here
+would count some output samples twice.
+
+The evaluator's `CrossingBalance` row reports all prices per second.
+Its `margin` is `saved − excess − fixed`. This mixes a finite window
+with long-run allowances. In particular, in a cold Unit run on seed
+0, the scored output window ended before some of its source frames
+played. The margin was 47,870.75 units/s while `Playback` reported
+45,397.91 units/s saved. Use `Playback` for the measured saving.
+
+For the warm runs, replay seeds 0 through 7 on each profile with
+`--proof-prior --runs 1 --warm 40 --history 0 --seconds 12 --drain 3
+--windows --trace-levels`. These are the same eight synthetic worlds
+at each set of weights. Prices below are means in cost units/s.
+The final column compares actual loss with silence in the scored
+window. Rounding follows averaging.
+
+| Profile | Value | Timing Q | Excess | Saved | Fixed | Margin | Measured saving |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Unit | 47,572.76 | 2.04 | 0.00 | 47,570.72 | 88.07 | 47,482.64 | 47,342.70 |
+| HiFi | 47,544.76 | 234.37 | 0.00 | 47,310.39 | 2,420.16 | 44,890.22 | 47,467.85 |
+| Live | 46,609.06 | 372.13 | 0.00 | 46,236.93 | 564.05 | 45,672.87 | 46,283.14 |
+| LipSync | 46,574.99 | 297.09 | 0.00 | 46,277.91 | 569.15 | 45,708.76 | 46,345.58 |
+| Monitor | 46,327.57 | 2,781.11 | 0.00 | 43,546.45 | 783.56 | 42,762.89 | 43,590.87 |
+| Video | 46,399.42 | 114.52 | 0.00 | 46,284.90 | 3,362.50 | 42,922.40 | 46,339.90 |
+| Smooth | 46,609.15 | 372.30 | 0.00 | 46,236.85 | 572.20 | 45,664.64 | 46,283.11 |
+| Stage | 46,153.24 | 9,313.45 | 0.00 | 36,839.80 | 1,699.89 | 35,139.91 | 36,961.44 |
+
+All 64 windows reported zero excess to nine decimal places. This
+also held for seed 0 from a cold start on each profile and the warm
+HiFi stress run with `--seed 13 --net-tilt 3`. Setting X to zero in
+the theorem would require controlling the tail of the timing charge
+over the full prior. A finite set of draws cannot justify that step.
+
+HiFi seed 0 earned a margin of 42,206.48 units/s despite a gap
+of 60,324 samples on one speaker, about 1.26 seconds at 48 kHz.
+Of the 80,269 silent output slots across the eight HiFi windows,
+77,233 occurred on that draw. A silent output pays the miss price
+even when every frame that did play covered its timing charge.
+
 #### Playback opportunities on the warmed HiFi draws
 
 These tables record the controller before the

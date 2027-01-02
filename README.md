@@ -2187,6 +2187,15 @@ and slot. All three conditional means benchmark the same selected slot
 offline. The simulator measures the total error. A positive margin on a
 sampled window does not establish savings over the full prior.
 
+With `--windows`, [`CrossingBalance`](docs/theorems.md#paying-for-timing-on-each-source-frame)
+compares that timing charge with the value of playing each source frame.
+Each speaker earns credit once, reduced to allow for playback faster
+than the source. The row reports both the timing cost above this credit
+and the credit left over. Lean uses both on the same horizon to bound
+the controller's cost and the accumulated Bellman losses. The sign of
+the long-run saving under the full prior remains open. Use `Playback`
+and `OutputGaps` for the actual loss and missed samples in the window.
+
 The `paired timing /s` line measures synchronization on frames heard by
 both speakers of each pair. An equal clock error at both cancels. The
 signed interaction between the predicted difference and its error can
