@@ -4613,6 +4613,13 @@ Only the analysis sees these cutoffs and the physical round trip. -/
 private def probeCut (maxRtt d : Float) (steps i : Nat) : Float :=
   min maxRtt (d * steps.toFloat / (steps.toFloat+1)) * ((i+1).toFloat / steps.toFloat)
 
+/-- One share per interface and per beacon wait in each direction,
+with at least one share left for variable delay even on the empty grid. -/
+private def probeReserve (d gate : Float) (pairs : Nat) : Float :=
+  let grid := ((pairs+1).toFloat+1)^2
+  let shares := max (2 * 2 + 1 : Float) grid
+  (d-gate) / shares
+
 /-- The same physical handover under two packet indices. The fixed
 index is the block number. No state or messages are changed. -/
 structure DirectAudit where
@@ -6624,6 +6631,10 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   check (close (beacon 1 gate) (4 * normalCdfUpper pi (-3)) && beacon 0 gate < beacon 1 gate &&
       beacon 1 0 == 0 && ProbeGrid.afterBeacons (13 : Float) 3 1 2 == 4)
     "include the persistent log-period, each endpoint and direction, and reserve two waits"
+  let residual (v : Float) := ProbeGrid.afterBeacons 7 2 v v
+  check (residual (probeReserve 7 2 0) == 1 && residual ((7-2)/4) == 0 &&
+      close (probeReserve 7 2 1) (5/9))
+    "leave room for variable delay when the CDF grid has no interior points"
   let pass := ProbeGrid.routePass pi gate 6
   let base := ProbeGrid.energy cfg test 0 0
   let slowRate := cfg.rate / fast
@@ -11939,7 +11950,7 @@ private def reportPlaybackExposure (cfg : AlgConfig (Fin H) R Float) (p : Derive
     let a := ProbeGrid.delayWindow pi gate width pairs
     let allMarks := 2 * (2 * (1 + width * ProbeGrid.exposureMean population.hostRedraw) +
       (1 + width * (2 * ProbeGrid.exposureMean population.linkRedraw)))
-    let reserve := (d-gate) / ((pairs+1 : Nat).toFloat+1)^2
+    let reserve := probeReserve d gate pairs
     let room := ProbeGrid.afterBeacons d gate reserve reserve
     let retry := test.backoff (z r)
     let x := markLimit a room (z r) retry pairs
@@ -12032,7 +12043,7 @@ private def playbackPrice (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams F
     let mut last : Option (PlaybackPrice R × PlaybackCurve R) := none
     for i in [:count] do
       let g (r : Fin R) := probeCut (cuts.get r) d count i
-      let v (r : Fin R) := (d-g r)/(steps+1)^2
+      let v (r : Fin R) := probeReserve d (g r) pairs
       let room (r : Fin R) := ProbeGrid.afterBeacons d (g r) (v r) (v r)
       if !speakers.all (fun r => 0 < g r && 0 < v r && 0 < room r &&
           0 ≤ z r && 0 ≤ tilt (z r)) then continue
@@ -13919,7 +13930,6 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
   let tilt (r : Fin R) := slope (z r)
   let width := ProbeGrid.releaseWindow cfg p d
   let n := ProbeGrid.attempts p d
-  let steps := (pairs+1).toFloat
   let avg (f : Fin R → Float) := speakerMean fun r =>
     if cfg.host r == cfg.sender then 0 else f r
   let slots (r : Fin R) := ProbeGrid.headerSlots cfg p d (transit r)
@@ -13944,7 +13954,7 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       ProbeGrid.exposureLine p d (z r) (slots r) (n+1) 0 test.floor (some b)
     for i in List.finRange (pairs+1) do
       let (g,delta,band,bill) := gated.get i
-      let v (r : Fin R) := (d-g r)/(steps+1)^2
+      let v (r : Fin R) := probeReserve d (g r) pairs
       let room (r : Fin R) := ProbeGrid.afterBeacons d (g r) (v r) (v r)
       let drop := avg fun r => ProbeGrid.dropShare cfg p r pi d (g r) (z r) (tilt r)
       let exposure := Vector.ofFn fun r => ProbeGrid.releasedExposure cfg p pi d (g r) pairs +
