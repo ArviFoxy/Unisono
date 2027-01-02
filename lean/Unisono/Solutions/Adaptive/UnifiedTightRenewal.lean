@@ -243,59 +243,127 @@ private theorem odds_eq {x : ℝ} (hx : 0 < x) :
 private theorem path_pos : 0 < (pathRenewalRate : ℝ) :=
   add_pos (add_pos (Real.exp_pos _) (Real.exp_pos _)) (add_pos (Real.exp_pos _) (Real.exp_pos _))
 
-/-- The weight assigned to n reports with fractional prior counts.
-The exponential is evaluated at the public mean path intensity. It
-does not condition on the packet history or the sampled intensity. -/
-def reportWeight (p : DerivedParams ℝ) (n : ℕ) : ℝ :=
+/-- Report weight before conversion to an integer count. The
+survival factor averages over the next round at the mean path
+intensity. It does not condition on a sampled intensity or history. -/
+theorem forecastWeight_eq (p : DerivedParams ℝ) (hd : 0 < p.knobs.ermRoundDur) (n : ℕ) :
+    let x := (pathRenewalRate : ℝ) * p.knobs.ermRoundDur
+    forecastWeight p n =
+      (n : ℝ) / ((n + max 1 p.knobs.priorBlocks : ℕ) : ℝ) * ((1 - Real.exp (-x)) / x) := by
+  intro x
+  let v := (n : ℝ) / ((n + max 1 p.knobs.priorBlocks : ℕ) : ℝ)
+  have hx : 0 < x := mul_pos path_pos hd
+  change v / (1 + renewalOdds x) = _
+  rw [odds_eq hx, add_sub_cancel, div_div_eq_mul_div, mul_div_assoc v]
+
+private theorem weight_interval (p : DerivedParams ℝ)
+    (hd : 0 < p.knobs.ermRoundDur) {n : ℕ} (hn : 0 < n) :
+    forecastWeight p n ∈ Set.Ioc 0 ((n : ℝ) / ((n + max 1 p.knobs.priorBlocks : ℕ) : ℝ)) := by
   let x := (pathRenewalRate : ℝ) * p.knobs.ermRoundDur
-  (n : ℝ) / ((n + max 1 p.knobs.priorBlocks : ℕ) : ℝ) * ((1 - Real.exp (-x)) / x)
+  let v := (n : ℝ) / ((n + max 1 p.knobs.priorBlocks : ℕ) : ℝ)
+  have hx : 0 < x := mul_pos path_pos hd
+  have hv : 0 < v := by unfold v; positivity
+  rw [forecastWeight_eq p hd]
+  exact ⟨mul_pos hv (div_pos (sub_pos.mpr (Real.exp_lt_one_iff.mpr (neg_neg_of_pos hx))) hx),
+    mul_le_of_le_one_right hv.le ((div_le_one hx).mpr (by linarith only [Real.add_one_le_exp (-x)]))⟩
 
 omit pop in
-private theorem count_interval (m : ℕ) {x : ℝ} (hx : 0 < x) :
-    let z := (m : ℝ) * x / (1 - Real.exp (-x))
-    let d := ((m + ⌊(m : ℝ) * renewalOdds x⌋₊ : ℕ) : ℝ)
-    d ≤ z ∧ z < d + 1 := by
-  have ha := sub_pos.mpr (Real.exp_lt_one_iff.mpr (neg_neg_of_pos hx))
-  have hu : 0 ≤ renewalOdds x := by
-    rw [odds_eq hx]
-    exact sub_nonneg.mpr ((one_le_div ha).mpr (by linarith only [Real.add_one_le_exp (-x)]))
-  have h := Nat.floor_le (mul_nonneg (Nat.cast_nonneg m) hu)
-  have h' := Nat.lt_floor_add_one ((m : ℝ) * renewalOdds x)
-  dsimp only
-  rw [Nat.cast_add, mul_div_assoc, ← sub_add_cancel (x / (1 - Real.exp (-x))) 1,
-    ← odds_eq hx, mul_add, mul_one]
-  constructor <;> linarith only [h,h']
+private theorem count_interval {n k : ℕ} (hn : 0 < n) {w : ℝ}
+    (hw : w ∈ Set.Ioc 0 ((n : ℝ) / ((n+k : ℕ) : ℝ))) :
+    let d := ((n + lowerModelCount k n w : ℕ) : ℝ)
+    n / (d+1) ≤ w ∧ w ≤ n / d := by
+  intro d
+  let b := ((n+k : ℕ) : ℝ)
+  let z := (n : ℝ) / w
+  have hb : 0 < b := by unfold b; positivity
+  have hz : b ≤ z := (le_div_iff₀ hw.1).mpr (by
+    rw [mul_comm]; exact (le_div_iff₀ hb).mp hw.2)
+  have he : d = b + ⌊z-b⌋₊ := by
+    change ((n + (k + ⌊max 0 (z-b)⌋₊) : ℕ) : ℝ) = _
+    rw [max_eq_right (sub_nonneg.mpr hz), ← Nat.add_assoc, Nat.cast_add]
+  have hlo : d ≤ z := by rw [he]; linarith only [Nat.floor_le (sub_nonneg.mpr hz)]
+  have hhi : z ≤ d+1 := by rw [he]; linarith only [Nat.lt_floor_add_one (z-b)]
+  have hp : 0 < d := Nat.cast_pos.mpr (by omega)
+  have h₀ := (le_div_iff₀ hw.1).mp hlo
+  have h₁ := (div_le_iff₀ hw.1).mp hhi
+  rw [mul_comm] at h₀
+  rw [mul_comm] at h₁
+  exact ⟨(div_le_iff₀ (by positivity)).mpr h₁, (le_div_iff₀ hp).mpr h₀⟩
 
-/-- The implemented sender rounds down the prior count. Its report
-weight exceeds the fractional weight by at most one reciprocal step.
-The bound applies at each actual nonempty remote decision. -/
+omit pop in
+private theorem nearest_error {n k : ℕ} (hn : 0 < n) {w : ℝ}
+    (hw : w ∈ Set.Ioc 0 ((n : ℝ) / ((n+k : ℕ) : ℝ))) :
+    let l := lowerModelCount k n w
+    let d := ((n+l : ℕ) : ℝ)
+    let y := (n : ℝ) / ((n + nearestModelCount k n w : ℕ) : ℝ)
+    |y-w| ≤ n/(2*(d*(d+1))) ∧
+      ∀ m : ℕ, |y-w| ≤ |(n : ℝ) / ((n+m : ℕ) : ℝ) - w| := by
+  intro l d y
+  have hp : 0 < d := Nat.cast_pos.mpr (by omega)
+  have hstep : (n : ℝ) / d - n / (d+1) = n / (d*(d+1)) := by field_simp; ring
+  have hl : ((n + (l+1) : ℕ) : ℝ) = d+1 := by rw [← Nat.add_assoc, Nat.cast_add, Nat.cast_one]
+  have hi : n / (d+1) ≤ w ∧ w ≤ n / d := count_interval hn hw
+  have heq : y = if w+w < n/d + n/(d+1) then n/(d+1) else n/d := by
+    change (n : ℝ) / ((n + (if decide (w+w < n/d + n/((n + (l+1) : ℕ) : ℝ)) then
+      l+1 else l) : ℕ) : ℝ) = _
+    simp only [hl, decide_eq_true_eq]
+    split
+    · rw [hl]
+    · rfl
+  have he : |y-w| ≤ (n : ℝ)/d-w ∧ |y-w| ≤ w-n/(d+1) := by
+    rw [heq]
+    split
+    next h =>
+      rw [abs_of_nonpos (sub_nonpos.mpr hi.1)]
+      constructor <;> linarith only [h]
+    next h =>
+      rw [abs_of_nonneg (sub_nonneg.mpr hi.2)]
+      constructor <;> linarith only [h]
+  constructor
+  · rw [mul_comm (2 : ℝ), ← div_div, ← hstep]
+    linarith only [he.1,he.2]
+  intro m
+  rcases Nat.lt_or_ge l m with hm | hm
+  · have h : d+1 ≤ ((n+m : ℕ) : ℝ) := by
+      rw [← hl]; exact Nat.cast_le.mpr (Nat.add_le_add_left hm n)
+    have h' := div_le_div_of_nonneg_left (Nat.cast_nonneg n) (by positivity) h
+    rw [abs_sub_comm ((n : ℝ) / ((n+m : ℕ) : ℝ)) w]
+    exact he.2.trans ((sub_le_sub_left h' _).trans (le_abs_self _))
+  · have h : ((n+m : ℕ) : ℝ) ≤ d := Nat.cast_le.mpr (Nat.add_le_add_left hm n)
+    have h' := div_le_div_of_nonneg_left (Nat.cast_nonneg n) (by positivity) h
+    exact he.1.trans ((sub_le_sub_right h' _).trans (le_abs_self _))
+
+private theorem effective_count [DecidableEq H] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (r : Fin R) (hr : cfg.host r ≠ cfg.sender) {n : ℕ} (hn : 0 < n) :
+    max 1 (forecastBlocks cfg p r n) =
+      nearestModelCount (max 1 p.knobs.priorBlocks) n (forecastWeight p n) := by
+  simp only [forecastBlocks,decide_eq_false hr,beq_eq_false_iff_ne.mpr hn.ne',
+    Bool.false_or,Bool.false_eq_true,↓reduceIte]
+  apply max_eq_right
+  unfold nearestModelCount lowerModelCount
+  dsimp only
+  split <;> omega
+
+/-- The implemented weight is within half a reciprocal step of the
+fractional weight at each nonempty remote decision. -/
 theorem forecastBlocks_weight [DecidableEq H] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) (hr : cfg.host r ≠ cfg.sender) (hd : 0 < p.knobs.ermRoundDur)
     {n : ℕ} (hn : 0 < n) :
-    let d := ((n + max 1 (forecastBlocks cfg p r n) : ℕ) : ℝ)
-    (n : ℝ) / d - reportWeight p n ∈ Set.Icc 0 (n / (d * (d+1))) := by
-  intro d
-  let x := (pathRenewalRate : ℝ) * p.knobs.ermRoundDur
-  let m := n + max 1 p.knobs.priorBlocks
-  let z := (m : ℝ) * x / (1 - Real.exp (-x))
-  have hx : 0 < x := mul_pos path_pos hd
-  have hp : 0 < d := Nat.cast_pos.mpr (by omega)
-  have he : d = ((m + ⌊(m : ℝ) * renewalOdds x⌋₊ : ℕ) : ℝ) := by
-    simp only [d,forecastBlocks,decide_eq_false hr,beq_eq_false_iff_ne.mpr hn.ne',
-      Bool.false_or,Bool.false_eq_true,↓reduceIte]
-    have hk := le_trans (le_max_left 1 p.knobs.priorBlocks)
-      (Nat.le_add_right _ ⌊(m : ℝ) * renewalOdds x⌋₊)
-    change ((n + max 1 (max 1 p.knobs.priorBlocks + ⌊(m : ℝ) * renewalOdds x⌋₊) : ℕ) : ℝ) = _
-    rw [max_eq_right hk, ← Nat.add_assoc]
-  have hi : d ≤ z ∧ z < d + 1 := by rw [he]; exact count_interval m hx
-  have hq : reportWeight p n = (n : ℝ) / z := by
-    change (n : ℝ) / m * ((1 - Real.exp (-x)) / x) = _ / ((m : ℝ) * x / (1 - Real.exp (-x)))
-    rw [div_div_eq_mul_div, div_mul_div_comm]
-  rw [hq]
-  refine ⟨sub_nonneg.mpr (div_le_div_of_nonneg_left (Nat.cast_nonneg _) hp hi.1), ?_⟩
-  refine le_trans (sub_le_sub_left (div_le_div_of_nonneg_left
-    (Nat.cast_nonneg n) (hp.trans_le hi.1) hi.2.le) _) ?_
-  exact le_of_eq (by field_simp; ring)
+    let d := ((n + lowerModelCount (max 1 p.knobs.priorBlocks) n (forecastWeight p n) : ℕ) : ℝ)
+    |(n : ℝ) / ((n + max 1 (forecastBlocks cfg p r n) : ℕ) : ℝ) - forecastWeight p n| ≤
+      n / (2*(d*(d+1))) := by
+  rw [effective_count cfg p r hr hn]
+  exact (nearest_error hn (weight_interval p hd hn)).1
+
+/-- For the sender's forecast, no other integer model count gives
+a smaller absolute error in the share assigned to the reports. -/
+theorem forecastBlocks_nearest [DecidableEq H] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (r : Fin R) (hr : cfg.host r ≠ cfg.sender) (hd : 0 < p.knobs.ermRoundDur)
+    {n : ℕ} (hn : 0 < n) (m : ℕ) :
+    |(n : ℝ) / ((n + max 1 (forecastBlocks cfg p r n) : ℕ) : ℝ) - forecastWeight p n| ≤
+      |(n : ℝ) / ((n+m : ℕ) : ℝ) - forecastWeight p n| := by
+  rw [effective_count cfg p r hr hn]
+  exact (nearest_error hn (weight_interval p hd hn)).2 m
 
 omit pop in
 /-- Integrate an affine lower estimate without requiring any upper

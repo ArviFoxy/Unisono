@@ -763,30 +763,33 @@ def timerGapAllowance (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let pace := refillCredit cfg p (drainStep p)
   sDiv pace (sAdd s1 s1)
 
-/-- One reciprocal step in the empirical weight, priced at one
+/-- Half a reciprocal step in the empirical weight, priced at one
 deadline. Empty and local histograms have no renewal rounding. -/
 def reportRounding [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (r : Fin R) (n : Nat) : K :=
-  if cfg.host r = cfg.sender then s0 else
-    let d := AlgScalar.ofNat (n + max 1 (forecastBlocks cfg p r n))
-    sMul (forecastMissPrice cfg p) (sDiv (AlgScalar.ofNat n) (sMul d (sAdd d s1)))
+  if cfg.host r = cfg.sender || n == 0 then s0 else
+    let m := lowerModelCount (max 1 p.knobs.priorBlocks) n (forecastWeight p n)
+    let d := AlgScalar.ofNat (n + m)
+    sMul (forecastMissPrice cfg p) (sDiv (AlgScalar.ofNat n) (sMul (sAdd s1 s1) (sMul d (sAdd d s1))))
 
 abbrev timerBin (p : DerivedParams K) (r : Fin R) (lv : List (Fin R × K)) : Nat :=
   gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (assocGet lv r s0)
 
-/-- Rounding cancels when the two feasible commands use the same
-delivery bin, even if their timing and transition costs differ. -/
+/-- Both priced miss curves decrease with the deadline, so the
+difference of their increments has magnitude at most one. One
+rounding charge covers a pair, and equal bins cancel. -/
 def timerRounding [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (old st : AlgState H R K) (proposal : List (Fin R × K)) : K :=
   let total := (List.finRange R).foldl (fun acc r =>
     sAdd acc (if timerBin p r st.levels == timerBin p r proposal then s0
-      else sMul (sQ 2 1) (reportRounding cfg p r (decisionStats p old st r).total))) s0
+      else reportRounding cfg p r (decisionStats p old st r).total)) s0
   sDiv total (AlgScalar.ofNat (max 1 R))
 
 /-- Uniform price of rounding both endpoints, per speaker-second.
-For k base blocks and n reports, (k+n)² ≥ 4kn. -/
+The largest half step n/(2(n+k)(n+k+1)) over natural report counts
+occurs at n = k and n = k+1 for k base blocks. -/
 def timerRoundingCap (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
-  sDiv (forecastMissPrice cfg p) (AlgScalar.ofNat (2 * max 1 p.knobs.priorBlocks))
+  sDiv (forecastMissPrice cfg p) (AlgScalar.ofNat (8 * max 1 p.knobs.priorBlocks + 4))
 
 /-- Only uncertainty beyond the observed gain can reverse a decision.
 This price concerns a binary choice. The magnitude of the forecast

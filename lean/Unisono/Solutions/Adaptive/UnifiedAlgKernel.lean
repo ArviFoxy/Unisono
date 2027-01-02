@@ -1031,17 +1031,32 @@ def renewalOdds (x : K) : K :=
   if AlgScalar.lt s0 a then sMin x (sMax half (sSub (sDiv x a) s1))
   else half
 
-/-- Weight the previous observations by survival at the mean path
-intensity. Multiplying n/(n+k) by (1-exp(-x))/x amounts to adding
-(n+k) times the renewal odds to the model count. Round down to give
-the reports the benefit of the fractional block. The path estimate
-is a proxy because a switch retains some of the link properties. -/
+/-- Fractional share of the reported observations after averaging
+survival to the next request at the public mean path intensity. -/
+def forecastWeight (p : DerivedParams K) (n : Nat) : K :=
+  let base := n + max 1 p.knobs.priorBlocks
+  let hazard := sMul pathRenewalRate p.knobs.ermRoundDur
+  sDiv (sDiv (AlgScalar.ofNat n) (AlgScalar.ofNat base)) (sAdd s1 (renewalOdds hazard))
+
+/-- Bracket the desired report weight by adjacent integer model counts.
+The lower count is at least the base count. -/
+def lowerModelCount (base n : Nat) (w : K) : Nat :=
+  let extra := sSub (sDiv (AlgScalar.ofNat n) w) (AlgScalar.ofNat (n+base))
+  base + AlgScalar.floorNat (sMax s0 extra)
+
+/-- Round in probability space, where a step can change a deadline
+price. Resolve exact ties in favor of the observations. -/
+def nearestModelCount (base n : Nat) (w : K) : Nat :=
+  let lo := lowerModelCount base n w
+  let atCount (m : Nat) := sDiv (AlgScalar.ofNat n) (AlgScalar.ofNat (n+m))
+  if AlgScalar.lt (sAdd w w) (sAdd (atCount lo) (atCount (lo+1))) then lo+1 else lo
+
+/-- Use only the configured prior for a local or empty histogram. -/
 def forecastBlocks [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (r : Fin R) (n : Nat) : Nat :=
   let k := max 1 p.knobs.priorBlocks
   if cfg.host r = cfg.sender || n == 0 then k else
-    let x := sMul pathRenewalRate p.knobs.ermRoundDur
-    k + AlgScalar.floorNat (sMul (AlgScalar.ofNat (n+k)) (renewalOdds x))
+    nearestModelCount k n (forecastWeight p n)
 
 /-- Model contribution to the delay survival estimate. Before feedback, the
 hardware/RTT estimate sets a delay floor while the prior prices longer stalls.

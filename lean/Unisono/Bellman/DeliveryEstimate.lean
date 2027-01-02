@@ -1361,6 +1361,24 @@ private theorem pair_replay (e : ℝ≥0) (d : ℕ) (π τ : Policy dep la c kn)
   exact (sub_add_cancel _ _).symm.le.trans
     (add_le_add le_rfl (mul_le_mul_of_nonneg_left hp e.coe_nonneg))
 
+/-- Sum a common allowance outside the continuation optimization.
+Each decision uses the same normalization of per-second prices. -/
+private theorem reprice_decisions (α : ℝ≥0) (x : ℕ → ℝ≥0∞) (g : ℕ → UnifiedSpace H R → ℝ)
+    (hn : ∀ j p, 0 ≤ g j p)
+    (bound : ∀ j, residualBetween dep la c L n hk j ≤ parts dep la c hk j L n (x j) +
+      ENNReal.ofReal (exposure dep kn (B) α * ∫ p, g j p ∂unifiedMeasure)) :
+    residualDecisions dep la c L n hk ≤
+      (initialLoss dep la c L n hk + ∑ j ∈ range (B), (senderLoss dep la c L n hk j +
+        parts dep la c hk j L n (x j))) + deliveryBill dep (kn := kn) (B) α g := by
+  let e := exposure dep kn (B) α
+  have he (j : ℕ) (_ : j ∈ range (B)) : 0 ≤ (e : ℝ) * ∫ p, g j p ∂unifiedMeasure :=
+    mul_nonneg e.coe_nonneg (integral_nonneg (hn j))
+  unfold residualDecisions deliveryBill
+  rw [ENNReal.ofReal_sum_of_nonneg he,add_assoc,← sum_add_distrib]
+  refine add_le_add le_rfl (sum_le_sum fun j _ => ?_)
+  rw [add_assoc]
+  exact add_le_add le_rfl (bound j)
+
 /-- Retain the available receiver reserve and opportunity bounds.
 The replay price is independent of the continuation pair and will be
 paid once outside this optimization. -/
@@ -1405,15 +1423,9 @@ theorem decisions_le_delivery (α : ℝ≥0) (d : ℕ) :
     residualDecisions dep la c L n hk ≤ deliveryResidual dep la c hk L n α d +
       deliveryBill dep (kn := kn) (B) α (fun j => switchCost dep la c hk j d) := by
   let e := exposure dep kn (B) α
-  have hn (j : ℕ) (_ : j ∈ range (B)) :
-      0 ≤ (e : ℝ) * ∫ p, switchCost dep la c hk j d p ∂unifiedMeasure :=
-    mul_nonneg e.coe_nonneg (integral_nonneg fun p => (signed_bounds dep la c hk j d p).1)
-  unfold residualDecisions deliveryResidual deliveryBill
-  dsimp only
-  rw [ENNReal.ofReal_sum_of_nonneg hn,add_assoc,← sum_add_distrib]
-  refine add_le_add le_rfl (sum_le_sum fun j _ => ?_)
-  rw [add_assoc]
-  exact add_le_add le_rfl (between_le_delivery dep la c hk j L n e d)
+  exact reprice_decisions dep la c hk L n α (fun j => deliveryMenu dep la c hk j L n e d)
+    (fun j => switchCost dep la c hk j d) (fun j p => (signed_bounds dep la c hk j d p).1)
+    (fun j => between_le_delivery dep la c hk j L n e d)
 
 /-- Repricing does not reintroduce a per-handover error. Signed credits
 are retained before comparing policies. For fixed α, the additional
@@ -1452,6 +1464,224 @@ theorem excess_le_delivery {Msg : Type} {τ : CodedSolution H R Msg}
     (Eventually.of_forall fun l => add_le_add ?_
       (add_le_add le_rfl (commandServiceRate_eq dep la c hk).ge)))
   exact limsup_le_limsup (Eventually.of_forall fun j => decisions_le_delivery dep la c hk l j α d)
+
+/-! ## The cost of rounding a buffer decision
+
+The implemented decision is compared against a real continuation
+advantage, conditional on the sender's retained state. Only an
+overlap of the two price intervals can hide a positive forecast.
+Any discrepancy with the continuation itself is charged separately.
+-/
+
+theorem countError_observable : Measurable[(M)] (countError dep la c hk b) := by
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  have hu : Measurable[(M)] (kept) := comap_measurable _
+  unfold countError
+  refine Measurable.ite (active_observable dep la c hk b) ?_ measurable_const
+  simp only [timerRounding,foldl_sum_finRange,beq_iff_eq]
+  refine Measurable.div_const (Finset.measurable_sum _ fun r _ => ?_) _
+  obtain ⟨hi,hj,_,_⟩ := tests_observable dep la c hk b r
+  have hs := ((comap_measurable algSpeakerStatsEmbed).comp
+    ((measurable_decisionStats (H := H) (tp) r).comp hu)).snd.snd.fst
+  exact Measurable.ite (measurableSet_eq_fun hi hj) measurable_const
+    ((Measurable.of_discrete (f := reportRounding (cfg) (tp) r)).comp hs)
+
+/-- For positive readouts the alternative was already preferred.
+Charge the actual posterior there, without attributing it to rounding. -/
+def countReversal (p : UnifiedSpace H R) : ℝ :=
+  let y := readout dep la c hk b p
+  if 0 < y then 0 else timerDecisionRounding y (countError dep la c hk b p)
+
+theorem countReversal_bounds (p : UnifiedSpace H R) :
+    countReversal dep la c hk b p ∈ Set.Icc 0 (countError dep la c hk b p) := by
+  have hn := (abs_nonneg _).trans (readout_rounding dep la c hk b p).1
+  unfold countReversal
+  dsimp only
+  split
+  · exact ⟨le_rfl,hn⟩
+  exact ⟨le_max_left ..,max_le hn (sub_le_self _ (abs_nonneg _))⟩
+
+private theorem count_integrable : Integrable (countError dep la c hk b) unifiedMeasure := by
+  have hm := (memory_le dep la c hk b).trans (history_le dep la c hk b)
+  have hd := (countError_observable dep la c hk b).mono hm le_rfl
+  refine (MemLp.of_bound (p := 2) hd.aestronglyMeasurable (timerRoundingCap (cfg) (tp))
+    (Eventually.of_forall fun p => ?_)).integrable (by norm_num)
+  have h := readout_rounding dep la c hk b p
+  rw [Real.norm_eq_abs,abs_of_nonneg ((abs_nonneg _).trans h.1)]
+  refine h.2.trans ?_
+  split
+  · exact le_rfl
+  exact timerRoundingCap_nonneg (cfg) (tp) (penalty_nonneg dep la c (kn := kn))
+
+private theorem reversal_integrable : Integrable (countReversal dep la c hk b) unifiedMeasure := by
+  have hm := (memory_le dep la c hk b).trans (history_le dep la c hk b)
+  have hy := ((readout_observable dep la c hk b).mono hm).measurable
+  have hd := (countError_observable dep la c hk b).mono hm le_rfl
+  have hs : Measurable (countReversal dep la c hk b) := Measurable.ite
+    (measurableSet_lt measurable_const hy) measurable_const (measurable_const.max (hd.sub hy.abs))
+  refine (count_integrable dep la c hk b).mono' hs.aestronglyMeasurable
+    (Eventually.of_forall fun p => ?_)
+  obtain ⟨h,g⟩ := countReversal_bounds dep la c hk b p
+  rw [Real.norm_eq_abs,abs_of_nonneg h]
+  exact g
+
+/-- The replay statistic integrates under the actual prior. No
+independence or deterministic sample size is used. -/
+theorem rounding_uniform (N : ℕ) (α : ℝ≥0) :
+    deliveryBill dep (kn := kn) N α (countReversal dep la c hk) ≤
+      ENNReal.ofReal (α * timerRoundingCap (cfg) (tp)) := by
+  let e := exposure dep kn N α
+  have he (j) (_ : j ∈ range N) :
+      Integrable (fun p => (e : ℝ) * countReversal dep la c hk j p) unifiedMeasure :=
+    (reversal_integrable dep la c hk j).const_mul _
+  have ht (p) : ∑ j ∈ range N, (e : ℝ) * countReversal dep la c hk j p ≤
+      α * timerRoundingCap (cfg) (tp) :=
+    (sum_le_sum fun j _ => mul_le_mul_of_nonneg_left
+      (countReversal_bounds dep la c hk j p).2 e.coe_nonneg).trans (countError_sum dep la c hk p N α)
+  have h := integral_mono (integrable_finsetSum _ he) (integrable_const _) ht
+  rw [integral_finsetSum _ he,integral_const,probReal_univ,one_smul] at h
+  simp_rw [integral_const_mul] at h
+  exact ENNReal.ofReal_le_ofReal h
+
+/-- When the sender favors keeping the command, use the full
+fractional margin against the posterior discrepancy. A positive
+readout leaves the continuation advantage in the residual. -/
+def forecastExcess (z x y e : ℝ) : ℝ :=
+  if 0 < y then z else (z - e*x) - e * max 0 (-x)
+
+omit [Fintype H] [DecidableEq H] pop in
+/-- A strict fractional preference has a quadratic price in the one-sided
+prediction error. At ties the linear comparison below still applies. -/
+theorem forecastExcess_sq {x y e : ℝ} (hy : y ≤ 0)
+    (hm : 0 < e * max 0 (-x)) (z : ℝ) :
+    max 0 (forecastExcess z x y e) ≤ (max 0 (z-e*x))^2 / (4*(e * max 0 (-x))) := by
+  rw [forecastExcess,ite_eq_right (not_lt.mpr hy)]
+  let u := max 0 (z-e*x)
+  let m := e * max 0 (-x)
+  have h : 0 < 4*m := mul_pos (by norm_num) hm
+  refine max_le (div_nonneg (sq_nonneg _) h.le) ((sub_le_sub_right (le_max_right 0 (z-e*x)) m).trans ?_)
+  apply (le_div_iff₀ h).mpr
+  nlinarith only [sq_nonneg (u-2*m)]
+
+private theorem protect (e : ℝ≥0) (p : UnifiedSpace H R) (z : ℝ) :
+    let a := forecastExcess z (fractionalReadout dep la c hk b p) (readout dep la c hk b p) e
+    z ∈ Set.Icc a (a + e * countReversal dep la c hk b p) := by
+  let y := readout dep la c hk b p
+  let x := fractionalReadout dep la c hk b p
+  let δ := countError dep la c hk b p
+  have hh : |y-x| ≤ δ := (readout_rounding dep la c hk b p).1
+  change z ∈ Set.Icc (forecastExcess z x y e)
+    (forecastExcess z x y e + e * (if 0 < y then 0 else max 0 (δ-|y|)))
+  unfold forecastExcess
+  by_cases hy : 0 < y
+  · simp only [hy,↓reduceIte,mul_zero,add_zero,Set.mem_Icc,le_refl,and_self]
+  rw [ite_eq_right hy,ite_eq_right hy,abs_of_nonpos (not_lt.mp hy)]
+  have hu : max 0 x ≤ max 0 (δ- -y) :=
+    max_le_max le_rfl (by linarith only [(abs_le.mp hh).1])
+  have hx : x + max 0 (-x) = max 0 x := by
+    rw [← max_add_add_left,add_zero,add_neg_cancel,max_comm]
+  rw [sub_sub, ← mul_add, hx]
+  exact ⟨sub_le_self _ (mul_nonneg e.coe_nonneg (le_max_left ..)),
+    (sub_add_cancel z ((e : ℝ) * max 0 x)).symm.le.trans
+      (add_le_add le_rfl (mul_le_mul_of_nonneg_left hu e.coe_nonneg))⟩
+
+/-- Keep the signed credit on the same two causal continuations.
+Only the positive side needs an upper estimate. -/
+def fractionalBill (e : ℝ≥0) (π τ : Policy dep la c kn) : ℝ≥0∞ :=
+  let z := unifiedMeasure[difference dep la c L n π τ | (M)]
+  (∫⁻ p, ENNReal.ofReal (forecastExcess (z p) (fractionalReadout dep la c hk b p)
+    (readout dep la c hk b p) e) ∂unifiedMeasure) -
+    ∫⁻ p, ENNReal.ofReal (max 0 (-z p)) ∂unifiedMeasure
+
+private theorem pair_fractional (e : ℝ≥0) (π τ : Policy dep la c kn) :
+    price dep la c L n π.val - price dep la c L n τ.val ∈
+      Set.Icc (fractionalBill dep la c hk b L n e π τ)
+        (fractionalBill dep la c hk b L n e π τ +
+          ENNReal.ofReal (e * ∫ p, countReversal dep la c hk b p ∂unifiedMeasure)) := by
+  let z := unifiedMeasure[difference dep la c L n π τ | (M)]
+  let g := countReversal dep la c hk b
+  have hm := (memory_le dep la c hk b).trans (history_le dep la c hk b)
+  have hi : Integrable (fun p => (e : ℝ) * g p) unifiedMeasure :=
+    (reversal_integrable dep la c hk b).const_mul _
+  have he : ENNReal.ofReal (e * ∫ p, g p ∂unifiedMeasure) =
+      ∫⁻ p, ENNReal.ofReal (e * g p) ∂unifiedMeasure := by
+    rw [← ofReal_integral_eq_lintegral_ofReal hi (Eventually.of_forall fun p =>
+      mul_nonneg e.coe_nonneg (countReversal_bounds dep la c hk b p).1),integral_const_mul]
+  have havg : (∫ p, z p ∂unifiedMeasure) =
+      ∫ p, difference dep la c L n π τ p ∂unifiedMeasure := integral_condExp hm
+  rw [price_sub, ← havg, signed_mean (show Integrable z unifiedMeasure from integrable_condExp)]
+  unfold fractionalBill
+  dsimp only
+  constructor
+  · exact tsub_le_tsub (lintegral_mono fun p => ENNReal.ofReal_le_ofReal
+      ((protect dep la c hk b e p (z p)).1.trans (le_max_right ..))) le_rfl
+  rw [he,tsub_le_iff_right,add_right_comm]
+  refine le_trans ?_ (add_le_add (tsub_le_iff_right.mp le_rfl) le_rfl)
+  rw [← lintegral_add_right' _ hi.aestronglyMeasurable.aemeasurable.ennreal_ofReal]
+  refine lintegral_mono fun p => ?_
+  have hz : ENNReal.ofReal (max 0 (z p)) = ENNReal.ofReal (z p) := by
+    rcases le_total 0 (z p) with hz | hz
+    · rw [max_eq_right hz]
+    rw [max_eq_left hz, ENNReal.ofReal_zero, ENNReal.ofReal_eq_zero.mpr hz]
+  rw [hz]
+  exact (ENNReal.ofReal_le_ofReal (protect dep la c hk b e p (z p)).2).trans ENNReal.ofReal_add_le
+
+def fractionalMenu (e : ℝ≥0) : ℝ≥0∞ :=
+  ⨆ τ, ⨆ _ : menu dep la c hk b τ, ⨅ π, ⨅ _ : fixed dep la c hk b π,
+    fractionalBill dep la c hk b L n e π τ
+
+/-- Replace the effective two-command component and preserve the
+settled receiver costs and all other available actions. -/
+theorem between_fractional (e : ℝ≥0) :
+    let v := parts dep la c hk b L n (fractionalMenu dep la c hk b L n e)
+    residualBetween dep la c L n hk b ∈ Set.Icc v
+      (v + ENNReal.ofReal (e * ∫ p, countReversal dep la c hk b p ∂unifiedMeasure)) := by
+  rw [← parts_loss]
+  exact parts_ineq (menu_envelope dep la c hk b L n (fractionalBill dep la c hk b L n e)
+    _ (pair_fractional dep la c hk b L n e)) _ _ _ _
+
+def fractionalResidual (α : ℝ≥0) : ℝ≥0∞ :=
+  let e := exposure dep kn (B) α
+  initialLoss dep la c L n hk + ∑ j ∈ range (B), (senderLoss dep la c L n hk j +
+    parts dep la c hk j L n (fractionalMenu dep la c hk j L n e))
+
+theorem decisions_le_fractional (α : ℝ≥0) :
+    residualDecisions dep la c L n hk ≤ fractionalResidual dep la c hk L n α +
+      deliveryBill dep (kn := kn) (B) α (countReversal dep la c hk) := by
+  let e := exposure dep kn (B) α
+  exact reprice_decisions dep la c hk L n α (fun j => fractionalMenu dep la c hk j L n e)
+    (countReversal dep la c hk) (fun j p => (countReversal_bounds dep la c hk j p).1)
+    (fun j => (between_fractional dep la c hk j L n e).2)
+
+/-- After optimizing over both sets of continuations and summing
+all handovers, the interval width is bounded by the same exposure
+price for every horizon. The lower endpoint can still be large. -/
+theorem fractional_uniform (α : ℝ≥0) :
+    let v := fractionalResidual dep la c hk L n α
+    let q := deliveryBill dep (kn := kn) (B) α (countReversal dep la c hk)
+    residualDecisions dep la c L n hk ∈ Set.Icc v (v+q) ∧
+      q ≤ ENNReal.ofReal (α * timerRoundingCap (cfg) (tp)) := by
+  refine ⟨⟨?_,decisions_le_fractional dep la c hk L n α⟩,rounding_uniform dep la c hk (B) α⟩
+  exact add_le_add le_rfl (sum_le_sum fun j _ => add_le_add le_rfl
+    (between_fractional dep la c hk j L n (exposure dep kn (B) α)).1)
+
+/-- Full-prior comparison. The explicit rounding charge uses only
+sender data and is bounded by rounding_uniform at every horizon.
+The remaining forecast and continuation errors are still open. -/
+theorem excess_le_fractional {Msg : Type} {τ : CodedSolution H R Msg}
+    (hτ : UnifiedCompared dep la c kn.speedBound Msg τ) (α : ℝ≥0) :
+    (S).avgExpectedCost unifiedMeasure (W) la c -
+      τ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => fractionalResidual dep la c hk l j α +
+      deliveryBill dep (kn := kn) (handoversThrough (cfg) j) α
+        (countReversal dep la c hk)) atTop +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
+        commandServiceRate dep la c hk)) atTop := by
+  refine (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
+    (Eventually.of_forall fun l => add_le_add ?_
+      (add_le_add le_rfl (commandServiceRate_eq dep la c hk).ge)))
+  exact limsup_le_limsup (Eventually.of_forall fun j => decisions_le_fractional dep la c hk l j α)
 
 end Replay
 

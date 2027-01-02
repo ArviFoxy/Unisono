@@ -4017,10 +4017,13 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let rtt := ((lookupEdge st.edges (cfg.host r)).map (·.minRtt)).getD 0
     let blocked := coldSyncBlocked cfg p st.edges r (win r)
     let charge := decisionPriorCharge cfg p st.edges st.lastTarget r (win r)
+    let n := (win r).total
+    let priorCount := forecastBlocks cfg p r n
+    let weight := n.toFloat / (n+priorCount).toFloat
     msg := msg ++ s!" r{r.val}[n={(win r).total} minRttMs={1000*rtt} " ++
       s!"bestMs={1000*best.getD r.val 0} baseMs={1000*base.getD r.val 0} rawMs={1000*raw.getD r.val 0} " ++
       s!"chosenMs={1000*chosen.getD r.val 0} risk0={row.getD 0 0} riskChosen={row.getD idx 0} " ++
-      s!"missFactor={(factors.getD r.val []).getD idx 0} coldBlocked={blocked} priorCharge={charge}]"
+      s!"missFactor={(factors.getD r.val []).getD idx 0} reportWeight={weight} coldBlocked={blocked} priorCharge={charge}]"
     if blocked then
       let q := deliveryPrediction cfg p st.edges r (win r) idx
       let L := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat idx
@@ -8349,9 +8352,9 @@ private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams
     "a receipt at the cutoff counts as timely even when the eligible callback comes later"
   let halfBin := gridPoint (max 1 kn.latGrid) kn.maxLat 1 / 2
   check (0 < halfBin && 0 < charged && timerRounding cfg short ready rolled rolled.levels == 0 &&
-      timerRounding cfg short ready distinct replacement == charged &&
+      timerRounding cfg short ready distinct replacement == charged / 2 &&
       timerRounding cfg short ready distinct [(0,halfBin),(1,kn.maxLat/2)] == 0)
-    "one changed bin pays two endpoints averaged over both speakers, and equal bins cancel"
+    "one change pays a single shared charge averaged over both speakers, and equal bins cancel"
   let response := timerForecastScale cfg short ready distinct
   let one := priorCharge cfg short 0 (decisionStats short ready distinct 0) / 2
   check (0 < one && close (response replacement) one &&
@@ -9199,17 +9202,32 @@ private def testRenewalForecast (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPa
     "local and empty windows keep the original prior"
   let x := pathRenewalRate * kn.ermRoundDur
   let mass := forecastBlocks cfg p 0 n
-  let unrounded := (n+k).toFloat * x / (1-Float.exp (-x))
-  let valid (count : Nat) :=
-    let denom := (n+count).toFloat
-    denom ≤ unrounded && unrounded < denom+1
-  check (k < mass && valid mass && !valid (mass+1) && !valid (mass-1))
-    "effective remote count must round the total exposure down by less than one block"
-  let size := (n+mass).toFloat
-  let expected := forecastMissPrice cfg p * (n.toFloat/size - n.toFloat/(size+1))
+  let fresh := n.toFloat / (n+k).toFloat * (1-Float.exp (-x)) / x
+  let w := forecastWeight p n
+  let loss (m : Nat) := (fresh - n.toFloat / (n+m).toFloat).abs
+  check (close w fresh && k < mass && loss mass ≤ loss (mass-1) && loss mass ≤ loss (mass+1))
+    "the chosen model count must match the fractional probability at least as well as either neighbor"
+  -- At a desired weight of 0.41, the reciprocal step from 1/2 to
+  -- 1/3 must round down in weight even though 1/0.41 is below 2.5.
+  check (nearestModelCount 1 1 (0.41 : Float) == 2 &&
+      nearestModelCount 1 1 (0.42 : Float) == 1 &&
+      nearestModelCount 1 2 (5/12 : Float) == 3 &&
+      nearestModelCount 1 3 (0.675 : Float) == 1)
+    "check the midpoint in weight space and ties favoring the smaller model count"
+  let d := (n + lowerModelCount k n w).toFloat
+  let expected := forecastMissPrice cfg p * (n.toFloat/d - n.toFloat/(d+1))/2
   check (reportRounding localCfg p 0 n == 0 && reportRounding cfg p 0 0 == 0 &&
-      close (reportRounding cfg p 0 n) expected && 0 < expected)
-    "a remote price uses precisely one reciprocal step, with no local or empty-window debit"
+      close (reportRounding cfg p 0 n) expected && 0 < expected &&
+      loss mass ≤ n.toFloat/(2*d*(d+1)) + 1e-12)
+    "price at most half a reciprocal step"
+  check (n.toFloat/(2*d*(d+1)) < loss k)
+    "ignoring the renewal adjustment must violate the allowance in this case"
+  let bound (m : Nat) :=
+    let d := (k+m).toFloat
+    m.toFloat / (2*d*(d+1))
+  check (close (forecastMissPrice cfg p * bound k) (timerRoundingCap cfg p) &&
+      close (bound k) (bound (k+1)) && bound (k-1) < bound k && bound (k+2) < bound k)
+    "the reciprocal half-step peaks at exactly the two adjacent base counts"
   let filled := (AlgSpeakerStats.empty kn.latGrid)
   let a := {filled with total := n, counts := filled.counts.set 0 n}
   let b := {filled with total := n, unrecovered := n}
@@ -13510,11 +13528,15 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
   let x := pathRenewalRate * p.knobs.ermRoundDur
   let denom := (n+mass).toFloat
   let share := mass.toFloat / denom
-  let rounding := n.toFloat / (denom * (denom+1))
+  let w := forecastWeight p n
+  let d := (n + lowerModelCount k n w).toFloat
+  let rounding := n.toFloat / (2 * d * (d+1))
+  let discrepancy := (n.toFloat / denom - w).abs
   let priced := reportRounding cfg p r n
   let cap := timerRoundingCap cfg p
   unless x.isFinite && 0 ≤ x && (renewalOdds x).isFinite && 0 < denom && denom.isFinite &&
-      k ≤ mass && share ≤ 1 && rounding.isFinite && priced.isFinite && 2*priced ≤ cap && cap.isFinite do
+      0 < w && w ≤ 1 && (discrepancy ≤ rounding || agrees discrepancy rounding) &&
+      k ≤ mass && share ≤ 1 && rounding.isFinite && priced.isFinite && priced ≤ cap && cap.isFinite do
     throw (IO.userError "Invalid forecast exposure, block count or rounding bound")
   let d := population.osPause
   let hostPrice := forecastMissPrice cfg p * pauseRiskLimit
@@ -13593,8 +13615,9 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
       "(second moment only, readout discrepancy and remaining margins open)")
   IO.println (s!"{label} remote forecast at {n} reports, integrated hazard {fmtF x 9} " ++
     s!"base {k} effective {mass} prior share {fmtF share 9} " ++
+    s!"fractional report weight {fmtF w 9} actual deviation {fmtF discrepancy 9}, " ++
     s!"rounding effect on risk ≤ {fmtF rounding 9}, on one deadline /s ≤ {fmtF priced 6}, " ++
-    s!"on a pair of deadlines /s ≤ {fmtF (2*priced) 6}, all report counts /s ≤ {fmtF cap 6}")
+    s!"on a pair of deadlines /s ≤ {fmtF priced 6}, all report counts /s ≤ {fmtF cap 6}")
 
 /-- Evaluate a propagation cutoff before charging any queue. The
 uniform grid illustrates the trade between a larger excluded set and

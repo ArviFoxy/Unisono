@@ -1660,14 +1660,21 @@ The proof retains the discrepancy from exact propagation at every
 decision. The effect on playback loss inside those error bands remains
 open.
 
-For a remote speaker, the sender now accounts for the possibility
-that the path changes before a request in the next round. It reduces
-the weight of recent delivery reports by an estimate of how much of
-that round will pass before a switch. The estimate uses the population
-mean rates for both endpoints, the directed link and the shared
-channel. The sender cannot see the sampled switch rates. A switch
-can leave propagation, queued work and shared conditions intact, so
-this is an approximation to the prediction problem.
+For a remote speaker, the sender mixes the observed fraction of
+missed deadlines with a model forecast. It discounts the reports for
+the possibility of a path change before a request in the next round.
+This uses public mean switch rates for the two hosts, directed link
+and shared channel. The sender cannot see the sampled rates. A
+switch can leave propagation and queued work intact, so the resulting
+prediction is approximate.
+
+The current sender represents the model’s contribution as a whole
+number of blocks. It chooses the count that gives the closest weight
+to the intended mix. For two buffer choices this minimizes the
+rounding error in each speaker’s predicted cost difference.
+[The comparison](docs/theorems.md#weight-of-delivery-reports) also
+explains why the sender does not infer report age from the duration
+of the reported audio.
 
 The `host pause prior` row describes the two host queues. Hosts with
 higher pause odds contribute more to the duration forecast. Both
@@ -1687,11 +1694,14 @@ limits the change in the deadline forecast while keeping the same
 margins, commands and arrivals. Neither row limits the actual number of
 missed samples.
 
-The `remote forecast` row gives the effective count for one nominal
-round of reports and the [rounding bound](docs/theorems.md#weight-of-delivery-reports)
-on a single deadline. Actual counts vary. In `--windows`, compare
-`ordered delivery` and `scheduled delivery` with the observed cost of
-missing audio. Those two checks use later
+The `remote forecast` row shows the weight given to a nominal round
+of reports. In a `--trace-levels` row, a negative `timerGain` favors
+the issued buffer. If its magnitude exceeds `timerRounding`, rounding
+cannot have reversed that preference. An inaccurate prediction can
+still cause a bad decision.
+
+In `--windows`, compare `ordered delivery` and `scheduled delivery`
+with the observed cost of missing audio. Those two checks use later
 arrivals to score the requests the receiver made. The sender cannot
 use that hindsight when it chooses a delay.
 

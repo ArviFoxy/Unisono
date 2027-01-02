@@ -2565,6 +2565,13 @@ private theorem measurable_decisionHistory :
     ((hi.comp measurable_fst).prodMk (hi.comp measurable_snd))) (h₁.snd.fst.comp measurable_snd)
     (measurable_list_cons (h₁.fst.comp measurable_fst) (h₁.snd.fst.comp measurable_fst))
 
+omit [DecidableEq H] [Countable H] [DiscreteMeasurableSpace H] in
+theorem measurable_decisionStats (p : DerivedParams ℝ) (r : Fin R) :
+    Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => decisionStats p x.1 x.2 r :=
+  measurable_sumWindowStats p.knobs.latGrid
+    (measurable_list_map' (measurable_assocGet measurable_snd (measurable_const (a := r))
+      (measurable_const (a := AlgSpeakerStats.empty p.knobs.latGrid))) measurable_decisionHistory)
+
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
 private theorem measurable_riseCell (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {old level target : β → ℝ} {row : β → List ℝ}
@@ -2603,9 +2610,7 @@ theorem measurable_timerRise [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Der
     (measurable_assocGet (hl.comp measurable_snd) (measurable_const (a := r))
       (measurable_const (a := (s0 : ℝ)))) ht (hrows r)
   have hd (r : Fin R) : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ =>
-      decisionStats p x.1 x.2 r := measurable_sumWindowStats p.knobs.latGrid
-    (measurable_list_map' (measurable_assocGet measurable_snd (measurable_const (a := r))
-      (measurable_const (a := AlgSpeakerStats.empty p.knobs.latGrid))) measurable_decisionHistory)
+      decisionStats p x.1 x.2 r := measurable_decisionStats p r
   have hh (r : Fin R) := measurable_riseCell cfg p
     (measurable_assocGet (hl.comp measurable_fst) (measurable_const (a := r))
       (measurable_const (a := (s0 : ℝ))))
@@ -2739,9 +2744,7 @@ theorem measurable_timerTests [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : De
     Measurable (fun x => forecastShare cfg p r (d x)) ∧
     ∀ j, Measurable (fun x => forecastLate cfg p x.2.edges r (d x) j) := by
   intro d
-  have hd : Measurable d := measurable_sumWindowStats p.knobs.latGrid
-    (measurable_list_map' (measurable_assocGet measurable_snd (measurable_const (a := r))
-      (measurable_const (a := AlgSpeakerStats.empty p.knobs.latGrid))) measurable_decisionHistory)
+  have hd : Measurable d := measurable_decisionStats p r
   have he : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2.edges :=
     measurable_algState_g1.snd.snd.snd.fst.comp measurable_snd
   have hs : Measurable fun x => forecastShare cfg p r (d x) := by
@@ -2831,9 +2834,7 @@ theorem measurable_bufferReview_prices [WorldPrior ℝ] (cfg : AlgConfig H R ℝ
     measurable_algState_g2.snd.snd.snd.snd.comp measurable_snd
   have hl : Measurable fun x : AlgState H R ℝ => x.levels := measurable_algState_g5.snd.snd.fst
   have hd (r : Fin R) : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ =>
-      decisionStats p x.1 x.2 r := measurable_sumWindowStats p.knobs.latGrid
-    (measurable_list_map' (measurable_assocGet measurable_snd (measurable_const (a := r))
-      (measurable_const (a := AlgSpeakerStats.empty p.knobs.latGrid))) measurable_decisionHistory)
+      decisionStats p x.1 x.2 r := measurable_decisionStats p r
   let rows := fun x : AlgState H R ℝ × AlgState H R ℝ => fun r =>
     let d := decisionStats p x.1 x.2 r
     retainedFactors cfg p r x.2.lastTarget d (speakerMissRisk cfg p x.2.edges r d)

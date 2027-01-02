@@ -1900,50 +1900,203 @@ buffer given measured round trips, reports and future delivery risk.
 
 ### Weight of delivery reports
 
-Let n be the number of observed blocks and k the larger of one and
-`priorBlocks`. For a remote speaker with n positive, let x be the
-round duration times the sum of the two hosts', forward link's and
-channel's mean switch rates. At a *constant* aggregate rate, averaging
-survival to a uniformly chosen time in that round gives
-`s = (1 − exp(−x)) / x`. The sender uses this estimate in the weight
-of the empirical fraction. The target switching clock enters the
-retention price separately. Shared path properties and variable rates
-make this a proxy for future delivery even under the specified law.
+The sender mixes the fraction of late or lost blocks it has seen
+with a model forecast for the same deadline. Let n be the number of
+reported blocks and k the larger of one and `priorBlocks`. A local
+speaker or an empty history keeps the original k. For a nonempty
+remote history let λ be the sum of the public mean switch rates for
+both hosts, the directed link and the channel. The target changes
+separately. No sampled rate enters the estimate.
+
+For a **constant** intensity λ, mean survival to a uniform time in the
+next round is s. The sender uses the following approximation. It does
+not know the sampled intensity, and a switch can preserve queued work
+and shared propagation. The posterior error remains open.
 
 ```text
-fractional report weight   w = n s / (n + k)
-effective model count      K = k + floor((n + k) (1/s − 1))
-effective total            d = n + K
-implemented report weight  n / d
+x = λ × round duration                       s = (1 − exp(−x)) / x
+fractional report weight    w = n s / (n+k)
+lower model count           l = k + floor(max(0, n/w − (n+k)))
+lower total                 d = n+l
 ```
 
-Local and empty windows keep k. The cold-start checks remain in
-force. The [renewal proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightRenewal.lean)
-shows that the clamps at x/2 and x preserve the exact odds in real
-arithmetic. For nonempty remote windows and positive round duration,
-`forecastBlocks_weight` proves
+The [shared kernel](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+chooses the closer of n/d and n/(d+1) to w, favoring n/d on a tie.
+All deadlines use that same weight y. Rounding the count itself to the
+nearest integer could choose a worse probability. For example, at
+n = k = 1 and w = 0.41, the ideal total is about 2.44. The closer
+probability is 1/3, even though 2 is closer to the ideal total.
+
+In the [real-number proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightRenewal.lean),
+`forecastWeight_eq` accounts for the numerical clamps on the odds.
+For positive round duration, `forecastBlocks_nearest` proves that
+the implemented count minimizes |y−w| over **every integer model
+count**. `forecastBlocks_weight` bounds that error by half the
+spacing between the two attainable weights around w.
+
+#### How much can rounding change a buffer decision?
+
+Write M for `missed × rate`. Let A and B be the reported and modeled
+miss probabilities, respectively, each multiplied by the fraction of
+the miss price left after the timing credit. At deadline i the signed
+effect on cost is `M (y−w) (Aᵢ−Bᵢ)`. Both curves decrease weakly from
+at most one to at least zero. Between ordered deadlines, each drop is
+in [0,1], so the difference of the drops has magnitude at most one.
+The [price proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean)
+uses this common signed error. `forecast_pair_nearest` proves that
+no other integer count gives a smaller absolute error in this
+speaker’s price difference for the same data, forecast and pair of
+choices. Errors across speakers can still cancel. The allowance for
+the pair is zero at equal bins, on a local speaker, or with no reports.
 
 ```text
-0 ≤ n / d − w ≤ n / (d (d + 1)).
+δ per changed remote bin pair ≤ M n / (2 d (d+1)) ≤ M / (8k+4)
 ```
 
-An observed miss fraction and its model counterpart are both in [0, 1].
-Their mixture therefore changes by at most the error in the report
-weight. The [price proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean)
-`forecast_rounding_price` bounds the effect on a single deadline by
-`missed × rate × n / (d (d + 1))`.
-For a comparison of two deadlines add both allowances. Over disjoint
-windows the duration-weighted average of these errors is bounded by
-the same average of their allowances. With fixed report counts the
-allowance need not vanish. This controls the cost of the integer
-approximation on the same observations. The price of a different
-continuation, model bias and floating-point error remain separate.
+For the second inequality use d ≥ n+k and the integer inequality
+`(n−k)(n−k−1) ≥ 0`. The first allowance can be much smaller. With
+M = 48,000 and k = 8 the ceiling falls from 3,000 to 705.8824 cost
+units per speaker-second. For 2,000 reports under the example prior it is
+9.59629, down from 38.38517 with the previous floor rule and
+separate endpoint charges. Here the chosen count is 237 in place
+of 236, giving an absolute probability error of 0.000084457.
+These are prices of rounding a forecast. They do not bound the
+number of missed samples.
 
-The prior share used by `intervalCharge_bounds` is K/d. A fixed round
-duration and switch intensity can leave positive weight on the
-forecast even after many observations. `--trace-levels` reports the
-applied prior charge, and `--windows` gives its signed contribution
-when comparing deadlines on the observed blocks.
+#### From forecast error to the cost of the issued action
+
+The [timer comparison](../lean/Unisono/Bellman/DeliveryEstimate.lean)
+uses the same data and two commands throughout. Let y be the issued
+forecast of the advantage of the alternative, x its value before
+rounding, δ the average allowance over speakers, and e the exposure
+per commitment. Both y and δ use only the sender’s information. Let
+z be the expected saving of a competing continuation conditional on
+the sender’s retained state. It includes all five objectives and the
+effect on future actions and observations.
+
+When y is positive the forecast already favored the alternative.
+The comparison keeps z in the continuation term. For y ≤ 0 it uses
+
+```text
+fractional margin    m = e max(0, −x)
+rounding charge      q = e max(0, δ − |y|)
+posterior advantage  (z − e x) − m ≤ z ≤ (z − e x) − m + q
+```
+
+The two bounds differ because rounding can hide a positive x.
+When x ≤ 0, the left side equals z. When x > 0 the hidden
+advantage e x is at most q by |x−y| ≤ δ. The fractional margin
+absorbs the first m units of forecast error. When m > 0,
+`forecastExcess_sq` also bounds the remaining positive cost by
+`max(0, z − e x)² / (4m)`. At a tie the linear estimate applies.
+The proof credits negative z on the same pair before optimizing over
+continuations. `between_fractional` replaces the two-command
+component of the residual between handovers, preserving the receiver
+costs already settled. `excess_le_fractional` passes this comparison
+to the full-prior long-run excess against every admissible competitor.
+
+`rounding_uniform` bounds the expected sum of q by
+`α M / (8k+4)` for **every horizon**, with total exposure α. The bound
+uses capture spacing and requires no assumed rate of useful reports.
+Only nonpositive y with |y| < δ pay. In a trace use
+`timerDecisionRounding` only on those rows.
+
+`fractional_uniform` brackets the original decision residual between
+`fractionalResidual` and that same expression plus the expected sum
+of q. The width includes the effect of reoptimizing both sets of
+continuations. When the sum is zero the two expressions agree, even
+though the decision residual itself may still be large.
+
+The exposure is an analysis parameter. Setting α to zero recovers
+the entire original decision residual in `fractionalResidual`. It
+does nothing to reduce the gap. The error in predicting z, the
+other continuation choices and the difference between Float and
+real arithmetic are open. This does not establish savings over
+silence or a small overall gap.
+
+#### Did the closer weight improve playback?
+
+The native Lean runs compared this rule to `6d632e4`. All eight
+example profiles used the same eight draws (seeds 0–7). Each run used
+`--proof-prior --runs 1 --warm 40 --history 0 --seconds 12 --drain 3
+--windows --trace-levels`.
+
+The printed `timerGain` changed in 52 of 315 comparisons. The issued
+delays and all 64 playback reports matched at the displayed precision.
+Both runs of the sweep had 1,920,006 silent slots out of 73,727,736
+and 33,017 extra skips. In HiFi alone 80,269 of 9,215,967 slots
+were silent (0.871%), with 63 extra skips. Seed 0 accounted for
+77,233 of those silent slots.
+
+Only one comparison had a positive `timerDecisionRounding`, down
+from six. The alternative already had a positive `timerGain` there,
+so none of the 315 rows incurred q at trace precision. This is a
+check on the two options compared. Among 249 reviews with a resolved
+[wider search](#higher-deadlines-during-a-descent), later receipts
+favored raising the delay in 28 cases. In 25 of those, rounding had
+zero allowance on the original pair. Bounding rounding more closely
+cannot tell the sender when to consider those other options.
+
+The eight cold starts (seed 0, `--warm 0`) and a HiFi stress replay
+(seed 13, `--net-tilt 3`) also had unchanged playback reports. The
+stress replay had no misses, 2,008 ms mean played delay and 7.33 ms
+RMS separation. The [full-prior upper estimates](#which-probes-cover-playback)
+are unchanged and still exceed silence for every profile.
+
+#### What happened before the longest HiFi gap?
+
+In the [single-decision replay](#a-single-decision-before-the-long-hifi-gap)
+on seed 0, the review at 40.029439 s compared two commands with the
+same delivery bins. Both `timerGain` and `timerRounding` were zero.
+The wider search also favored keeping the command. With hindsight,
+the original receipts favored grid index 72 after accounting for
+motion and 92 if the motion cost was omitted.
+
+To check the effect on actual playback, rerun that decision with
+`--price-higher 4 72` and `--price-higher 4 92`. The following counts
+use the current sender, two speakers and 12 scored seconds. The last
+column gives the change in the five-cost score per speaker-second
+relative to the issued command. Positive values are savings.
+
+| Shared delay (ms) | No audio at candidate positions | Rejected by timing | Extra skips | Pair RMS (ms) | Saving |
+|---:|---:|---:|---:|---:|---:|
+| 914.472 issued | 76,714 | 519 | 63 | 0.569 | 0 |
+| 1,036.8 | 52,764 | 11,017 | 0 | 0.585 | +538.63 |
+| 1,692.8 | 0 | 73,996 | 0 | 0.590 | −70.87 |
+
+The forecast predicted a loss of 601.36 units/s for the smaller
+increase. That move actually prevented 13,452 silent outputs and 63
+skips. The larger increase eliminated the audio shortages but still
+lost 73,996 slots to timing checks. It saved 137.50 units/s on misses
+while the other four costs together rose by 208.37 units/s.
+
+Forecasting which blocks will arrive only addresses the first column
+of misses. The control problem also depends on which positions the
+receiver can reach and play while changing delay. This replay cannot
+tell how much of the coming shortage the sender could predict.
+
+#### Why the sender does not estimate age from the report count
+
+A trial multiplied w by the midpoint of the two survival estimates
+1 and `exp(−λ n × block duration)` before rounding. A report might
+be delayed by more than this span. Even a report covering many
+blocks may contain recent evidence about a continuing outage.
+
+The trial and `6d632e4` used the same warm replay settings as above.
+Weighted loss fell in 2 of 64 comparisons, rose in 24 and was
+unchanged in 38.
+Total silent outputs fell by 26,878 out of 73,727,736 slots. All
+those savings were in Monitor, Video and Stage. In Monitor the
+fraction silent fell from 3.404% to 3.265%, but mean played delay
+rose from 59.9 to 71.9 ms and mean weighted loss rose from
+4,408.95 to 4,908.96. These are finite paired replays. No prices
+or limits on the target weight region changed.
+
+In HiFi seed 0 the forecast at the fourth review rose from 10.71
+to 27.08 misses per speaker-second. Both versions still chose
+914.47 ms and had 77,233 silent outputs in 1,151,995 slots plus
+63 extra skipped frames. The sender retains the original forecast
+target.
 
 ### Pricing a predicted miss
 
@@ -3581,6 +3734,10 @@ do
     "$eval_bin" "$@" --price-higher 4 "$j"
 done
 ```
+
+The full grid sweep below used `7373ceb`. See the
+[current replays](#what-happened-before-the-longest-hifi-gap) for
+the two deadlines selected using later receipts.
 
 The 40.029439 s review issued 914.472 ms to both speakers. The previous
 two-command comparison offered the same command. Of the 33 higher

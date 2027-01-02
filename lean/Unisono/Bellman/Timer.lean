@@ -598,7 +598,7 @@ theorem readout_rounding (p : UnifiedSpace H R) :
   by_cases ha : active dep la c hk b p
   · simp only [readout,fractionalReadout,countError,ha,↓reduceIte,prediction]
     have hp := penalty_nonneg dep la c (kn := kn)
-    exact ⟨timerGain_rounding _ _ _ _ _ hk.ermRoundDur_pos c.sync.coe_nonneg hp,
+    exact ⟨timerGain_rounding _ _ _ _ _ hk.ermRoundDur_pos hk.maxLat_pos c.sync.coe_nonneg hp,
       timerRounding_le _ _ _ _ _ hp⟩
   simp only [readout,fractionalReadout,countError,ha,↓reduceIte,sub_self,abs_zero,le_refl,and_self]
 
