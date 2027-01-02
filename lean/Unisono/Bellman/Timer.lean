@@ -2125,7 +2125,7 @@ changes. The upper endpoint controls the extra charge, not the gap. -/
 theorem residual_bounds (pick : ℕ → Fin R) (α β : ℝ≥0) :
     residual dep la c hk L n pick α β ∈ Set.Icc (outsideResidual dep la c hk L n pick α)
       (outsideResidual dep la c hk L n pick α + β*c.missed*ENNReal.ofReal dep.rate) := by
-  unfold residual outsideResidual outsideWith
+  unfold residual outsideResidual outsideWith residualWith
   dsimp only
   constructor
   · exact add_le_add le_rfl (add_le_add le_rfl (sum_le_sum fun j _ =>

@@ -5122,6 +5122,7 @@ structure AdmissionAudit where
   regret : Float := 0
   dependent : Float := 0
   decisionGap : Float := 0
+  decisionBound : Float := 0
   crossTerm : Float := 0
   largest : Float := 0
   excess : Float := 0
@@ -5148,14 +5149,19 @@ private def AdmissionAudit.addOffer (a : AdmissionAudit) (count : Nat) (rate : F
     let observed := min (square x) (square p.syncBudget)
     let cap := price * observed
     let cross := if ready then 2 * price * x * p.syncBudget else 0
+    -- The wider pair price is at most twice the original one. On
+    -- acceptance the decline also pays the savings that play gives up.
+    let decision := if ready then 2 * cost else 0
     {next with
       dependent := a.dependent + joint
       decisionGap := a.decisionGap + gap
+      decisionBound := a.decisionBound + decision
       crossTerm := a.crossTerm + cross
       moment := a.moment + cap
       inflation := a.inflation + price * max 0 (observed - square (baseRtt / 2))
       violation := max a.violation (max (cost - cap)
-        (max (joint - cost - cross) (gap - (joint - cost))))
+        (max (joint - cost - cross) (max (gap - (joint - cost))
+          (max (gap - decision) (decision - cross)))))
       eligible := a.eligible + 1
       declined := a.declined + (!ready).toNat
       longPath := a.longPath +
@@ -9609,10 +9615,19 @@ private def testAdmission (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Flo
   -- regret is 5/32 and the widened regret is 29/32 versus 20/32 on a decline.
   check (close (a.dependent / cfg.rate) (0.90625 + 0.375) &&
     close (a.decisionGap / cfg.rate) 0.28125 && close (a.crossTerm / cfg.rate) 0.75 &&
+    close (a.decisionBound / cfg.rate) 0.3125 && (audit false).decisionBound == 0 &&
     (audit false).decisionGap == 0 && (audit false).crossTerm == 0 &&
     close (dependentOverlapPrice 3 4 0.5 0.25 paid / cfg.rate) 6 &&
     close (dependentRegret 2 true cfg.rate 0 0.5 0.375 paid) 0)
     "distinguish the wider forecast from avoidable regret at the same peer limit"
+  let tie := ({} : AdmissionAudit).addOffer 2 cfg.rate bound (some (true,bound.syncBudget)) 0
+  check (close (tie.decisionGap / cfg.rate) 1 && close tie.decisionBound tie.decisionGap &&
+      close tie.decisionBound tie.crossTerm)
+    "the quadratic decision allowance is attained at the common admission boundary"
+  let wrong := ({} : AdmissionAudit).addOffer 2 cfg.rate bound (some (false,0)) 0
+  check (wrong.decisionBound == 0 && close (wrong.decisionGap / cfg.rate) 1 &&
+      close (wrong.violation / cfg.rate) 1)
+    "detect a spurious decline when both forecasts favor acceptance"
 
 private def testClockBand (check : Bool → String → IO Unit) (close : Float → Float → Bool)
     (line : Timeline) : IO Unit := do
@@ -11711,6 +11726,9 @@ private def reportAdmission (label : String) (cfg : AlgConfig (Fin H) R Float)
     throw (IO.userError "Invalid propagation contribution to clock admission")
   IO.println (s!"{label} admission propagation /s short {fmtF short 9} tail {fmtF tail 9} " ++
     s!"sum {fmtF (short + tail) 9}, plus excess squared radius (requires positive miss price)")
+  IO.println (s!"{label} admission decision gap /s peak {fmtF (2 * max 0 (-lo)) 9} " ++
+    s!"propagation {fmtF (2*(short + tail)) 9} plus twice the priced excess squared radius " ++
+    "(fixed peer limit, requires positive miss price)")
 
 private def renderedCosts (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (c : EvalWeights Float) (timing : Float) : Float :=
@@ -13279,11 +13297,14 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
           a.largestDeclinedBase.isFinite && a.largestDeclinedRadius.isFinite &&
           (decide (a.longPath > 0) == decide (a.largestDeclinedBase > gate)) &&
           a.regret.isFinite && a.largest.isFinite && a.excess.isFinite && peak.isFinite &&
-          a.dependent.isFinite && a.decisionGap.isFinite && a.crossTerm.isFinite &&
+          a.dependent.isFinite && a.decisionGap.isFinite && a.decisionBound.isFinite &&
+          a.crossTerm.isFinite &&
           a.moment.isFinite && a.inflation.isFinite && a.inflation ≤ a.moment + scale * tol &&
           (weights.missed == 0 || (a.largest ≤ peak + tol && a.excess ≤ tol &&
             a.violation ≤ tol && a.regret ≤ a.moment + scale * tol &&
             a.decisionGap ≤ a.dependent - a.regret + scale * tol &&
+            a.decisionGap ≤ a.decisionBound + scale * tol &&
+            a.decisionBound ≤ min a.crossTerm (2*a.regret) + scale * tol &&
             a.dependent ≤ a.regret + a.crossTerm + scale * tol &&
             a.regret ≤ a.positive.toFloat * (peak + tol))) do
         throw (IO.userError "Clock admission exceeded the proxy regret bound")
@@ -13292,6 +13313,7 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         s!"largest={fmtF a.largest 9} peak={fmtF peak 9} " ++
         s!"moment={fmtF (a.moment/scale) 9} inflation={fmtF (a.inflation/scale) 9} " ++
         s!"dependentRegret={fmtF (a.dependent/scale) 9} decisionGap={fmtF (a.decisionGap/scale) 9} " ++
+        s!"decisionBound={fmtF (a.decisionBound/scale) 9} " ++
         s!"crossTerm={fmtF (a.crossTerm/scale) 9} declinedLongPath={a.longPath} " ++
         s!"baseRttCeilingMs={fmtF (1000*gate) 6} maxDeclinedBaseRttMs={fmtF (1000*a.largestDeclinedBase) 6} " ++
         s!"maxDeclinedRadiusMs={fmtF (1000*a.largestDeclinedRadius) 6}")

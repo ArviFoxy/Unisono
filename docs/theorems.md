@@ -506,6 +506,23 @@ and increment vanish on a decline. The evaluator counts the cross term
 offers, with zeros for absent estimates. This comparison keeps the
 peer limit fixed.
 
+[`admissionOffer_decisionBound`](../lean/Unisono/Bellman/Admission.lean)
+uses the cost of declining to bound the price of reversing an
+acceptance. Write W = pk(x² + t²) for the original pair price.
+The wider pair price is 2W − pk(t − x)². On acceptance, declining
+would cost hi(x) ≥ hi(t) ≥ pkt², so
+
+```text
+decisionGap = max(0, pk(x + t)² − 2 hi(x))
+            ≤ 2 max(0, W − hi(x)) = decisionBound
+            ≤ 2pkx² ≤ 2pktx.
+```
+
+Thus zero original regret guarantees zero decision gap, even when
+the wider forecast raises the cost. At x = t and hi(t) = pkt² the
+factor of two is attained. On a decline both the gap and its bound
+are zero. Missing estimates also contribute zero.
+
 Tightening the common limit would also change future playback. For
 example, replacing p by 2p in q above reduces the 48 kHz HiFi cutoff
 from 102.29 to 72.33 ms. Under the unmeasured historical prior,
@@ -557,6 +574,54 @@ unchanged. The two stress examples above had positive gaps of
 39,529.77 and 17,119.42 in that forecast. These are comparisons
 between two bits at a fixed cutoff, so they cannot predict the
 benefit of changing the cutoff throughout a run.
+
+#### When both forecasts agree and the stream still loses
+
+With the controller at `be2f341`, all 64 warmed windows on seeds 0–7
+across the eight weight profiles reported zero `decisionGap`. In 57
+windows the original regret was already zero throughout. Agreement
+between the two forecasts does not imply a good playback decision.
+
+Repeating the 16 HiFi stress runs above on this controller changed
+playback on the same two seeds. The stricter limit silenced speaker 0
+on seed 9. On seed 13 neither run missed any samples, but pair RMS
+rose from 7.33 to 10.38 ms under the stricter limit. These replays
+used `--cdf-pairs 1`. For this version the equivalent cutoff test
+uses `--sync-risk 1433623328740923 3906265625000000`. It reproduces
+the playback results of doubling the peer coefficient in the cutoff
+on these draws. Keep the default multiplier to measure the original
+forecast regret.
+
+For example, on HiFi seed 1 with `--net-tilt 3`, the sender rejected
+all 4,800 offers in the 12-second scoring window. Both speakers stayed
+silent. Reversing **one** rejection at handover 8,000 brought back
+6.28 seconds of output on speaker 1. The other speaker stayed silent,
+so the sync charge was zero. The two forecasts allowed for costly
+overlap even though the stream never incurred it.
+
+The table shows separate replays of each rejected clock announcement
+at that handover on seeds where a speaker stayed silent. The baseline
+uses the original cutoff. A positive gain means lower cost across all
+five objectives, averaged over both speakers and the full window.
+Restored output counts slots that were silent, before source skips.
+
+| Seed | Speaker | Restored output (s) | Extra skips | Pair RMS after change (ms) | Added sync cost/s | Net gain/s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 2.27 | 1 | No shared frames | 0 | 4,526 |
+| 1 | 1 | 6.28 | 2 | No shared frames | 0 | 12,494 |
+| 8 | 1 | 5.61 | 0 | 33.52 | 4,552 | 6,600 |
+| 14 | 0 | 5.96 | 0 | 25.23 | 2,920 | 8,925 |
+
+To reproduce a row, use `--proof-prior --profile HiFi --net-tilt 3
+--seed S --runs 1 --warm 40 --history 0 --seconds 12 --drain 3
+--cdf-pairs 1 --windows --price-admission 8000 R`, substituting the
+seed for S and the speaker for R. Only the bit on that handover
+changes. A receiver can keep using a ready estimate after later
+announcements decline, until it expires or a newer estimate replaces
+it. A useful forecast therefore needs to estimate how long the
+decision will affect playback and which peers will play the same
+frames. These selected stress draws give no population frequency or
+guarantee for a different policy.
 
 #### Allowing recovery in the buffer decision
 
@@ -684,6 +749,31 @@ by α × p × k times V plus the same factor times the limsup of
 the averages of D. This holds even when the observations select
 which paths get offers. `overlapCharge_le_peak` also bounds the
 whole term by α × P.
+
+[`excess_le_decision`](../lean/Unisono/Bellman/Admission.lean)
+splits the admission part of that same comparison. For a proposed
+switch, write a = exposure × decisionGap. The part of the widening
+that remains even with the better bit is max(0, d − a). The proof
+charges this part first, then retains everything beyond both forecasts.
+
+```text
+retained = min(max(0, d − a), min(d, R)) + max(0, R − d)
+retained ≤ R ≤ retained + a
+decisionRate ≤ 2 × overlapCharge ≤ 2αP
+decisionRate ≤ 2αpk × (V + limsup of the selected handovers' mean D)
+```
+
+The inequalities for R hold pointwise. `decisionRate_le_overlap`
+uses the full prior and the same α/N exposure at each handover.
+The two formulas for `overlapCharge` above therefore bound the
+decision term as well. The Bellman comparison preserves both the
+full history and retained state comparisons. The new term goes
+with `retainedWith`, which replaces `outsideResidual`. Adding it to
+the previous residual would charge the decision twice. The original
+`overlapCharge`, speed changes and receiver costs remain in the bound.
+This split identifies an error that a better choice between the bits
+could remove in the forecast. It does not certify the forecast's
+mean-square budgets on selected playback.
 
 The evaluator displays p × k × V as `admission propagation`.
 `AdmissionOffers` reports finite-window averages of the local regret,

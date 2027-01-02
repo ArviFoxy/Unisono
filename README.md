@@ -297,11 +297,17 @@ under that wider forecast. At positive miss price,
 
 ```text
 0 ≤ decisionGap ≤ dependentRegret − meanRegret ≤ crossTerm
+0 ≤ decisionGap ≤ decisionBound ≤ min(crossTerm, 2 × meanRegret)
 ```
 
-All four columns use the same opportunities. They measure local forecast
-cost per speaker-second. A positive gap does not tell us whether changing
-the action would improve the stream. In particular, tightening the cutoff
+The [decision bound](docs/theorems.md#clock-correction-on-played-frames)
+charges twice the original forecast regret on acceptance. On a decline,
+the wider forecast still favors declining, so it charges zero.
+If the original forecast gives zero regret, the wider forecast cannot
+favor reversing that decision, even if the forecast cost increases.
+All columns average local forecast costs over the same opportunities,
+in weighted units per speaker-second. A positive gap does not tell us
+whether changing the action would improve the stream. Tightening the cutoff
 can [silence a remote speaker](docs/theorems.md#clock-correction-on-played-frames)
 for the entire run.
 
@@ -310,8 +316,11 @@ observed clock radii capped at the cutoff. `inflation` shows the part
 of that allowance above the cost of half the propagation round trip.
 Only the evaluator sees propagation times. The [proof](docs/theorems.md#clock-correction-on-played-frames)
 bounds the propagation contribution under the full prior. The
-`admission propagation` row reports this part alone. The excess
-radius and the effect on future playback remain open.
+`admission propagation` row reports this part alone. The
+`admission decision gap` row shows the corresponding two bounds for
+the choice of action at a fixed cutoff. Its propagation figure still
+needs twice the priced excess squared radius. The expected excess
+and the effect on future playback remain open.
 
 The `Bellman frames` row compares two ways to bound the cost of the
 same playback. The separate calculation adds bounds for sync, latency,

@@ -454,6 +454,37 @@ theorem admissionOffer_le_peak (hk : TightKnobsValid kn) (hm : 0 < c.missed)
   · have h := hbit.mp rfl
     exact sub_le_sub (overlap_mono c hk.syncRisk_nonneg ht le_rfl hx h) (saving_anti dep c hk hx h)
 
+/-- On acceptance, reversing the bit pays the no-overlap savings.
+Doubling the original pair price covers the wider price, with slack
+equal to the price of the squared difference of the two radii. A
+decline remains a minimizer when only acceptance becomes dearer. -/
+theorem admissionOffer_decisionBound (hk : TightKnobsValid kn) (hm : 0 < c.missed)
+    (st : AlgState H R ℝ) (dst : H) (now : ℝ) {a : Bool} {x : ℝ}
+    (ho : admissionOffer (tightParamsOfDeployment dep la c kn) st dst now = some (a,x))
+    (hx : 0 ≤ x) :
+    let t := (tightParamsOfDeployment dep la c kn).syncBudget
+    let w := EvalWeights.ofWeights c
+    let joint := fun bit => dependentRegret R bit dep.rate kn.syncRisk t x w
+    let regret := max 0 (admissionSwitchUpper R a dep.rate kn.syncRisk t x w)
+    max 0 (joint a - joint (!a)) ≤ if a then 2 * regret else 0 := by
+  intro t w joint regret
+  cases a
+  · have h := admissionOffer_decisionGap dep la c hk hm st dst now ho hx
+    exact h.1.trans h.2
+  let hi := admissionSaving dep.rate kn.syncRisk x w
+  let pair := overlapPrice R kn.syncRisk t x w
+  have hprice : dependentOverlapPrice R kn.syncRisk t x w ≤ 2 * pair := by
+    have hp := mul_nonneg (peerPrice_nonneg R c) hk.syncRisk_nonneg
+    unfold pair
+    rw [dependentOverlapPrice_eq, overlapPrice_eq]
+    have h : 0 ≤ peerPrice R w * kn.syncRisk * (t - x)^2 := mul_nonneg hp (sq_nonneg _)
+    linarith only [h]
+  change max 0 (max 0 (dependentOverlapPrice R kn.syncRisk t x w - hi) - max 0 hi) ≤
+    2 * max 0 (pair - hi)
+  have hz : 0 ≤ 2 * max 0 (pair - hi) := mul_nonneg (by norm_num) (le_max_left ..)
+  refine max_le hz (sub_le_iff_le_add.mpr (max_le (add_nonneg hz (le_max_left ..)) ?_))
+  linarith only [hprice, le_max_right (0 : ℝ) hi, le_max_right (0 : ℝ) (pair - hi)]
+
 /-- The proxy regret is at most the offered clock's own variance price.
 On an acceptance, the savings already cover the peer's share at the
 cutoff. Above the cutoff the regret cannot exceed its value there. -/
@@ -1113,6 +1144,70 @@ theorem admissionAllowance_le_propagation (hm : 0 < c.missed) (pairs : ℕ) :
   (admissionAllowance_le_moment dep la c hk r b hm).trans
     (mul_le_mul_right (radiusMoment_le dep la c hk r b pairs) _)
 
+/-- Additional forecast regret of the implemented action relative to
+the better of the two bits at the same peer limit. -/
+def offerDecisionGap (p : UnifiedSpace H R) : ℝ :=
+  let t := (tightParamsOfDeployment dep la c kn).syncBudget
+  (handoverOffer dep la c hk r b p).elim 0 fun u =>
+    let J := fun bit => dependentRegret R bit dep.rate kn.syncRisk t u.2 (EvalWeights.ofWeights c)
+    max 0 (J u.1 - J (!u.1))
+
+theorem offerDecisionGap_observable :
+    Measurable[information dep la c hk b] (offerDecisionGap dep la c hk r b) := by
+  let _ : MeasurableSpace H := ⊤
+  let _ : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  let t := (tightParamsOfDeployment dep la c kn).syncBudget
+  let w := EvalWeights.ofWeights c
+  let J := fun a x => dependentRegret R a dep.rate kn.syncRisk t x w
+  have hm (a : Bool) : Measurable (J a) := by
+    have hs : Measurable fun x : ℝ => admissionSaving dep.rate kn.syncRisk x w :=
+      measurable_const.sub (measurable_id.mul (measurable_const.add (measurable_const.mul measurable_id)))
+    cases a
+    · exact measurable_const.max hs
+    have hp : Measurable fun x : ℝ => dependentOverlapPrice R kn.syncRisk t x w := by
+      simp_rw [dependentOverlapPrice_eq]
+      exact measurable_const.mul (measurable_const.mul ((measurable_id.add_const t).pow_const 2))
+    exact measurable_const.max (hp.sub hs)
+  exact (measurable_handoverOffer dep la c kn r (fun a x => max 0 (J a x - J (!a) x))
+    (fun a => measurable_const.max ((hm a).sub (hm (!a))))).comp (comap_measurable viewAt)
+
+/-- The gap can vanish even when widening the forecast costs more.
+The original sender regret bounds the avoidable part on the same offer. -/
+theorem offerDecisionGap_bounds (hm : 0 < c.missed) (p : UnifiedSpace H R) :
+    let gap := offerDecisionGap dep la c hk r b p
+    0 ≤ gap ∧ gap ≤ dependenceIncrement dep la c hk r b p ∧
+      gap ≤ 2 * offerRegret dep la c hk r b p := by
+  unfold offerDecisionGap dependenceIncrement offerRegret admissionAlternative
+  dsimp only
+  rw [show ((viewAt p).getLast?.bind fun e =>
+      admissionOffer (tightParamsOfDeployment dep la c kn)
+        (runHostStep (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
+          dep.sender ((viewAt p).map toAlgEvent)).1 (dep.host r) e.reading) =
+          handoverOffer dep la c hk r b p from rfl]
+  cases ho : handoverOffer dep la c hk r b p with
+  | none => simp
+  | some u =>
+    obtain ⟨a,x⟩ := u
+    obtain ⟨_,_,he⟩ := Option.bind_eq_some_iff.mp ho
+    have hx := handoverOffer_nonneg dep la c hk r b p ho
+    refine ⟨le_max_left .., (admissionOffer_decisionGap dep la c hk hm _ _ _ he hx).1,
+      (admissionOffer_decisionBound dep la c hk hm _ _ _ he hx).trans ?_⟩
+    split
+    · exact le_rfl
+    exact mul_nonneg (by norm_num) (le_max_left ..)
+
+/-- One opportunity at one handover, averaged under the joint law. -/
+def decisionAllowance : ℝ≥0∞ :=
+  ∫⁻ p, ENNReal.ofReal (offerDecisionGap dep la c hk r b p) ∂unifiedMeasure
+
+theorem decisionAllowance_le (hm : 0 < c.missed) :
+    decisionAllowance dep la c hk r b ≤ 2 * admissionAllowance dep la c hk r b := by
+  unfold admissionAllowance
+  rw [← lintegral_const_mul' _ _ (by norm_num : (2 : ℝ≥0∞) ≠ ⊤)]
+  refine lintegral_mono fun p => (ENNReal.ofReal_le_ofReal
+    (offerDecisionGap_bounds dep la c hk r b hm p).2.2).trans ?_
+  rw [ENNReal.ofReal_mul (by norm_num : (0 : ℝ) ≤ 2), ENNReal.ofReal_ofNat]
+
 /-- Uniform over competing policies while retaining the actual radius. -/
 theorem admissionProxyGain_le (exposure : ℝ≥0)
     (τ : Policy dep la c kn) (p : UnifiedSpace H R) :
@@ -1205,6 +1300,42 @@ theorem admissionRemainder_split (exposure : ℝ≥0) (τ : Policy dep la c kn)
     max_eq_right (hd.trans h)]
   ring
 
+/-- First spend the part of the widening that even the better bit
+would incur. Keep any posterior charge beyond both forecasts. This
+leaves only the part attributable to the choice between the bits. -/
+def retainedRemainder (exposure : ℝ≥0) (τ : Policy dep la c kn)
+    (p : UnifiedSpace H R) (z : ℝ) : ℝ :=
+  let g := admissionProxyGain dep la c hk r b exposure τ p
+  let m := admissionPrediction dep la c hk r b exposure τ p
+  let d := dependenceBudget dep la c hk r b exposure τ p
+  let base := max 0 (d - exposure * offerDecisionGap dep la c hk r b p)
+  min base (dependenceUsed dep la c hk r b exposure τ p z) +
+    max 0 (switchError m z - (max 0 g + d))
+
+/-- Only spend the decision allowance on a switch where the wider
+forecast covers a positive part of the posterior remainder. -/
+theorem admissionRemainder_decision (hm : 0 < c.missed) (exposure : ℝ≥0) (τ : Policy dep la c kn)
+    (p : UnifiedSpace H R) (z : ℝ) :
+    let retained := retainedRemainder dep la c hk r b exposure τ p z
+    admissionRemainder dep la c hk r b exposure τ p z ∈
+      Set.Icc retained (retained + exposure * offerDecisionGap dep la c hk r b p) := by
+  intro retained
+  let a := (exposure : ℝ) * offerDecisionGap dep la c hk r b p
+  have ha : 0 ≤ a :=
+    mul_nonneg exposure.coe_nonneg (offerDecisionGap_bounds dep la c hk r b hm p).1
+  let u := dependenceUsed dep la c hk r b exposure τ p z
+  let d := dependenceBudget dep la c hk r b exposure τ p
+  have hu : u ≤ min (max 0 (d - a)) u + a := by
+    rw [← min_add_add_right]
+    exact le_min ((show u ≤ d from min_le_left ..).trans
+      (sub_le_iff_le_add.mp (le_max_right ..))) (le_add_of_nonneg_right ha)
+  rw [admissionRemainder_split, Set.mem_Icc]
+  unfold retained retainedRemainder
+  dsimp only
+  refine ⟨add_le_add (min_le_right ..) le_rfl, ?_⟩
+  rw [add_right_comm]
+  exact add_le_add hu le_rfl
+
 /-- Pay the proxy's worst regret and only the uncovered posterior
 charge. The posterior includes all subsequent actions and costs. -/
 theorem admissionPrediction_error (exposure : ℝ≥0) (τ : Policy dep la c kn)
@@ -1233,48 +1364,71 @@ def outsideCharge (exposure : ℝ≥0) (τ : Policy dep la c kn) (z : UnifiedSpa
   (∫⁻ p, ENNReal.ofReal (admissionRemainder dep la c hk r b exposure τ p (z p)) ∂unifiedMeasure) -
     ∫⁻ p, ENNReal.ofReal (max 0 (-z p)) ∂unifiedMeasure
 
+def retainedCharge (exposure : ℝ≥0) (τ : Policy dep la c kn) (z : UnifiedSpace H R → ℝ) : ℝ≥0∞ :=
+  (∫⁻ p, ENNReal.ofReal (retainedRemainder dep la c hk r b exposure τ p (z p)) ∂unifiedMeasure) -
+    ∫⁻ p, ENNReal.ofReal (max 0 (-z p)) ∂unifiedMeasure
+
+omit pop [Fintype H] [DecidableEq H] in
+private theorem charge_le_add {f g q : UnifiedSpace H R → ℝ} (d : ℝ≥0∞) (e : ℝ≥0)
+    (hq : Measurable q) (h : ∀ p, f p ≤ g p + e * q p) :
+    (∫⁻ p, ENNReal.ofReal (f p) ∂unifiedMeasure) - d ≤
+      ((∫⁻ p, ENNReal.ofReal (g p) ∂unifiedMeasure) - d) +
+        e * (∫⁻ p, ENNReal.ofReal (q p) ∂unifiedMeasure) := by
+  have hme : Measurable fun p => (e : ℝ≥0∞) * ENNReal.ofReal (q p) :=
+    measurable_const.mul hq.ennreal_ofReal
+  refine tsub_le_iff_right.mpr ((lintegral_mono (g := fun p =>
+    ENNReal.ofReal (g p) + (e : ℝ≥0∞) * ENNReal.ofReal (q p)) fun p => ?_).trans ?_)
+  · refine (ENNReal.ofReal_le_ofReal (h p)).trans (ENNReal.ofReal_add_le.trans ?_)
+    rw [ENNReal.ofReal_mul e.coe_nonneg, ENNReal.ofReal_coe_nnreal]
+  rw [lintegral_add_right _ hme,lintegral_const_mul _ hq.ennreal_ofReal,add_right_comm _ _ d]
+  exact add_le_add (tsub_le_iff_right.mp le_rfl) le_rfl
+
+theorem outsideCharge_le_decision (hm : 0 < c.missed) (exposure : ℝ≥0)
+    (τ : Policy dep la c kn) (z : UnifiedSpace H R → ℝ) :
+    outsideCharge dep la c hk r b exposure τ z ≤
+      retainedCharge dep la c hk r b exposure τ z + exposure * decisionAllowance dep la c hk r b :=
+  charge_le_add _ exposure ((offerDecisionGap_observable dep la c hk r b).mono
+    (information_le dep la c hk b) le_rfl)
+    (fun p => (admissionRemainder_decision dep la c hk r b hm exposure τ p (z p)).2)
+
 private theorem switch_le_allowance (exposure : ℝ≥0)
     (τ : Policy dep la c kn) (z : UnifiedSpace H R → ℝ) :
     switchCharge (admissionPrediction dep la c hk r b exposure τ) z ≤
       outsideCharge dep la c hk r b exposure τ z +
         exposure * admissionAllowance dep la c hk r b := by
-  let g := admissionProxyGain dep la c hk r b exposure τ
-  let e := fun p => ENNReal.ofReal (admissionRemainder dep la c hk r b exposure τ p (z p))
-  let d := (∫⁻ p, ENNReal.ofReal (max 0 (-z p)) ∂unifiedMeasure)
-  let a := (exposure : ℝ≥0∞) * admissionAllowance dep la c hk r b
-  have h : (∫⁻ p, ENNReal.ofReal (max 0 (g p) +
-        admissionRemainder dep la c hk r b exposure τ p (z p)) ∂unifiedMeasure) ≤
-      a + ∫⁻ p, e p ∂unifiedMeasure := by
-    refine (lintegral_mono (g := fun p => (exposure : ℝ≥0∞) *
-      ENNReal.ofReal (offerRegret dep la c hk r b p) + e p) fun p => ?_).trans ?_
-    · refine ENNReal.ofReal_add_le.trans (add_le_add ?_ le_rfl)
-      have hp := ENNReal.ofReal_le_ofReal (admissionProxyGain_le dep la c hk r b exposure τ p)
-      rw [ENNReal.ofReal_mul exposure.coe_nonneg, ENNReal.ofReal_coe_nnreal] at hp
-      exact hp
-    · have hd := (offerRegret_measurable dep la c hk r b).ennreal_ofReal
-      have hg : Measurable (fun p => (exposure : ℝ≥0∞) *
-          ENNReal.ofReal (offerRegret dep la c hk r b p)) := measurable_const.mul hd
-      rw [lintegral_add_left hg,lintegral_const_mul _ hd]
-      exact le_rfl
-  refine (admissionSwitch_le dep la c hk r b exposure τ z).trans (tsub_le_iff_right.mpr
-    (h.trans ?_))
-  change a + _ ≤ ((∫⁻ p, e p ∂unifiedMeasure) - d + a) + d
-  rw [add_comm _ a, add_assoc]
-  exact add_le_add le_rfl (tsub_le_iff_right.mp le_rfl)
+  refine (admissionSwitch_le dep la c hk r b exposure τ z).trans
+    (charge_le_add _ exposure (offerRegret_measurable dep la c hk r b) fun p => ?_)
+  rw [add_comm]
+  exact add_le_add le_rfl (admissionProxyGain_le dep la c hk r b exposure τ p)
 
 /-- Optimize over whole policies in the same order as senderCharge.
 A replay with the ordinary future policy is one sample of a fixed
 comparison. It cannot replace either optimization. -/
-def admissionCharge (exposure : ℝ≥0) : ℝ≥0∞ :=
+def optimizeAdmission (cost : Policy dep la c kn → (UnifiedSpace H R → ℝ) → ℝ≥0∞) : ℝ≥0∞ :=
   ⨆ τ, ⨆ _ : admissionOnly dep la c hk r b τ,
     ⨅ π, ⨅ _ : afterAction dep la c hk b (livePolicy) π,
-      let m := admissionPrediction dep la c hk r b exposure τ
-      min (switchCharge m (bayes dep la c L n hk b π τ).readout)
-        (switchCharge m (stateBayes dep la c L n hk b π τ).readout)
+      min (cost τ (bayes dep la c L n hk b π τ).readout)
+        (cost τ (stateBayes dep la c L n hk b π τ).readout)
+
+private theorem optimizeAdmission_le_add
+    (f g : Policy dep la c kn → (UnifiedSpace H R → ℝ) → ℝ≥0∞) (a : ℝ≥0∞)
+    (h : ∀ τ z, f τ z ≤ g τ z + a) :
+    optimizeAdmission dep la c hk r b L n f ≤ optimizeAdmission dep la c hk r b L n g + a := by
+  unfold optimizeAdmission
+  refine iSup_le fun τ => iSup_le fun ha => le_trans ?_
+    (add_le_add (le_iSup_of_le τ (le_iSup_of_le ha le_rfl)) le_rfl)
+  simp_rw [ENNReal.iInf_add]
+  refine iInf_mono fun π => iInf_mono fun _ => ?_
+  rw [← min_add_add_right]
+  exact min_le_min (h τ _) (h τ _)
+
+def admissionCharge (exposure : ℝ≥0) : ℝ≥0∞ :=
+  optimizeAdmission dep la c hk r b L n fun τ =>
+    switchCharge (admissionPrediction dep la c hk r b exposure τ)
 
 theorem admissionLoss_le_charge (exposure : ℝ≥0) :
     admissionLoss dep la c hk r b L n ≤ admissionCharge dep la c hk r b L n exposure := by
-  unfold admissionLoss admissionValue admissionCharge
+  unfold admissionLoss admissionValue admissionCharge optimizeAdmission
   simp only [ENNReal.sub_iInf]
   refine iSup_mono fun τ => iSup_mono fun _ => le_iInf fun π => le_iInf fun hπ => ?_
   have hc : chosenValue dep la c L n hk b ≤ price dep la c L n π.val :=
@@ -1285,24 +1439,24 @@ theorem admissionLoss_le_charge (exposure : ℝ≥0) :
 /-- Preserve the full-history and retained-state information sets and
 the original order of optimization over complete continuations. -/
 def admissionOutside (exposure : ℝ≥0) : ℝ≥0∞ :=
-  ⨆ τ, ⨆ _ : admissionOnly dep la c hk r b τ,
-    ⨅ π, ⨅ _ : afterAction dep la c hk b (livePolicy) π,
-      let cost := outsideCharge dep la c hk r b exposure τ
-      min (cost (bayes dep la c L n hk b π τ).readout)
-        (cost (stateBayes dep la c L n hk b π τ).readout)
+  optimizeAdmission dep la c hk r b L n (outsideCharge dep la c hk r b exposure)
+
+def admissionRetained (exposure : ℝ≥0) : ℝ≥0∞ :=
+  optimizeAdmission dep la c hk r b L n (retainedCharge dep la c hk r b exposure)
 
 theorem admissionCharge_le_allowance (exposure : ℝ≥0) :
     admissionCharge dep la c hk r b L n exposure ≤
       admissionOutside dep la c hk r b L n exposure +
-        exposure * admissionAllowance dep la c hk r b := by
-  unfold admissionCharge admissionOutside
-  refine iSup_le fun τ => iSup_le fun ha => le_trans ?_
-    (add_le_add (le_iSup_of_le τ (le_iSup_of_le ha le_rfl)) le_rfl)
-  simp_rw [ENNReal.iInf_add]
-  refine iInf_mono fun π => iInf_mono fun _ => ?_
-  rw [← min_add_add_right]
-  exact min_le_min (switch_le_allowance dep la c hk r b exposure τ _)
-    (switch_le_allowance dep la c hk r b exposure τ _)
+        exposure * admissionAllowance dep la c hk r b :=
+  optimizeAdmission_le_add dep la c hk r b L n _ _ _
+    (switch_le_allowance dep la c hk r b exposure)
+
+theorem admissionOutside_le_decision (hm : 0 < c.missed) (exposure : ℝ≥0) :
+    admissionOutside dep la c hk r b L n exposure ≤
+      admissionRetained dep la c hk r b L n exposure +
+        exposure * decisionAllowance dep la c hk r b :=
+  optimizeAdmission_le_add dep la c hk r b L n _ _ _
+    (outsideCharge_le_decision dep la c hk r b hm exposure)
 
 /-- For an arbitrary pair, even a wrong confidence forecast introduces
 at most one missed-stream charge times the forecast exposure. The
@@ -1352,7 +1506,7 @@ theorem admissionCharge_zero :
     rw [he, switchCharge_zero _ ((bayes dep la c L n hk b π τ).square.integrable (by norm_num)),
       price_sub]
     exact (congrArg ENNReal.ofReal (integral_condExp (information_le dep la c hk b))).le
-  unfold admissionCharge admissionLoss admissionValue
+  unfold admissionCharge optimizeAdmission admissionLoss admissionValue
   simp only [ENNReal.sub_iInf]
   refine iSup_congr fun τ => iSup_congr fun _ => ?_
   have ht : price dep la c L n τ.val ≠ ⊤ :=
@@ -1492,6 +1646,31 @@ def overlapCharge (pick : ℕ → ℕ → Fin R) (α : ℝ≥0) : ℝ≥0∞ :=
   limsup (fun j => admissionPrefix dep la c hk (pick j)
     (handoversThrough (AlgConfig.ofDeployment dep) j) α) atTop
 
+/-- Total avoidable part of the dependence forecast, with the same
+single exposure budget as the original admission comparison. -/
+def decisionPrefix (pick : ℕ → Fin R) (B : ℕ) (α : ℝ≥0) : ℝ≥0∞ :=
+  ∑ j ∈ range B, (admissionExposure B α j : ℝ≥0∞) * decisionAllowance dep la c hk (pick j) j
+
+def decisionRate (pick : ℕ → ℕ → Fin R) (α : ℝ≥0) : ℝ≥0∞ :=
+  limsup (fun j => decisionPrefix dep la c hk (pick j)
+    (handoversThrough (AlgConfig.ofDeployment dep) j) α) atTop
+
+/-- Use the same propagation, observed inflation, and cutoff bounds
+as the original allowance. There is no additional factor for the
+number of handovers, possible readouts, or continuation policies. -/
+theorem decisionRate_le_overlap (hm : 0 < c.missed) (pick : ℕ → ℕ → Fin R) (α : ℝ≥0) :
+    decisionRate dep la c hk pick α ≤ 2 * overlapCharge dep la c hk pick α := by
+  refine le_trans (b := limsup (fun j => 2 * admissionPrefix dep la c hk (pick j)
+    (handoversThrough (AlgConfig.ofDeployment dep) j) α) atTop) ?_ ?_
+  · refine limsup_le_limsup (Eventually.of_forall fun j => ?_)
+    unfold decisionPrefix admissionPrefix
+    rw [mul_sum]
+    refine sum_le_sum fun i _ => ?_
+    rw [mul_left_comm]
+    exact mul_le_mul_right (decisionAllowance_le dep la c hk (pick j i) i hm) _
+  simp_rw [two_mul]
+  exact limsup_add_le_of_nat _ _
+
 /-- At any horizon, the propagation contribution is paid only once.
 The remaining sum depends on excess squared radii from actual probes. -/
 theorem overlapCharge_le_propagation (hm : 0 < c.missed) (pairs : ℕ)
@@ -1570,12 +1749,37 @@ theorem excess_le_admission {M : Type} {τ : CodedSolution H R M}
 /-- Keep the posterior error outside the timing proxy, the remaining
 sender choices and all unsettled receiver costs. The cap is applied
 once after summing, as in `admissionBudget`. -/
-def outsideWith (pick : ℕ → Fin R) (α : ℝ≥0) (between : ℕ → ℝ≥0∞) : ℝ≥0∞ :=
+def residualWith (pick : ℕ → Fin R) (α : ℝ≥0) (between : ℕ → ℝ≥0∞)
+    (charge : Fin R → ℕ → ℝ≥0 → ℝ≥0∞) : ℝ≥0∞ :=
   let B := handoversThrough (AlgConfig.ofDeployment dep) n
-  min (cap dep c L)
-    (∑ j ∈ range B, admissionOutside dep la c hk (pick j) j L n (admissionExposure B α j)) +
+  min (cap dep c L) (∑ j ∈ range B, charge (pick j) j (admissionExposure B α j)) +
     (initialLoss dep la c L n hk +
       ∑ j ∈ range B, (otherSenderLoss dep la c hk (pick j) j L n + between j))
+
+def outsideWith (pick : ℕ → Fin R) (α : ℝ≥0) (between : ℕ → ℝ≥0∞) : ℝ≥0∞ :=
+  residualWith dep la c hk L n pick α between (fun s i => admissionOutside dep la c hk s i L n)
+
+def retainedWith (pick : ℕ → Fin R) (α : ℝ≥0) (between : ℕ → ℝ≥0∞) : ℝ≥0∞ :=
+  residualWith dep la c hk L n pick α between (fun s i => admissionRetained dep la c hk s i L n)
+
+/-- Leave every other decision intact, including the chosen receiver
+comparison. The cap still applies to the entire sum just once. -/
+theorem outsideWith_le_decision (hm : 0 < c.missed) (pick : ℕ → Fin R) (α : ℝ≥0)
+    (between : ℕ → ℝ≥0∞) :
+    let B := handoversThrough (AlgConfig.ofDeployment dep) n
+    outsideWith dep la c hk L n pick α between ≤
+      retainedWith dep la c hk L n pick α between + decisionPrefix dep la c hk pick B α := by
+  intro B
+  unfold outsideWith retainedWith residualWith
+  dsimp only
+  rw [add_right_comm _ _ (decisionPrefix dep la c hk pick B α)]
+  refine add_le_add ?_ le_rfl
+  rw [← min_add_add_right]
+  refine le_min ((min_le_left ..).trans (le_add_of_nonneg_right zero_le))
+    ((min_le_right ..).trans ?_)
+  unfold decisionPrefix
+  rw [← sum_add_distrib]
+  exact sum_le_sum fun i _ => admissionOutside_le_decision dep la c hk (pick i) i L n hm _
 
 def outsideResidual (pick : ℕ → Fin R) (α : ℝ≥0) : ℝ≥0∞ :=
   outsideWith dep la c hk L n pick α (residualBetween dep la c L n hk)
@@ -1585,7 +1789,7 @@ private theorem residual_le_outside (pick : ℕ → Fin R) (α : ℝ≥0) :
     admissionResidual dep la c hk L n pick (admissionExposure B α) ≤
       outsideResidual dep la c hk L n pick α + admissionPrefix dep la c hk pick B α := by
   intro B
-  unfold admissionResidual outsideResidual outsideWith
+  unfold admissionResidual outsideResidual outsideWith residualWith
   dsimp only
   rw [add_right_comm _ _ (admissionPrefix dep la c hk pick B α)]
   refine add_le_add ?_ le_rfl
@@ -1625,5 +1829,28 @@ theorem excess_le_overlap {M : Type} {τ : CodedSolution H R M}
   rw [← Playback.serviceExcessRate_eq_posterior dep la c hk]
   exact (excess_le_receiver dep la c hk hτ).trans
     (residual_rate_le_outside dep la c hk pick α _)
+
+/-- The fixed-limit comparison inside the actual full-prior cost
+difference. The original overlap allowance is unchanged. Only the
+avoidable increase is priced by decisionRate. The retained part
+still contains future and non-clock effects of changing the bit. -/
+theorem excess_le_decision {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hm : 0 < c.missed)
+    (pick : ℕ → ℕ → Fin R) (α : ℝ≥0) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => retainedWith dep la c hk l j (pick j) α
+      (residualBetween dep la c l j hk)) atTop +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
+        Playback.posteriorExcessRate dep la c kn)) atTop +
+        decisionRate dep la c hk pick α + overlapCharge dep la c hk pick α := by
+  refine (excess_le_overlap dep la c hk hτ pick α).trans (add_le_add ?_ le_rfl)
+  rw [← liminf_add_const atTop _ _ (by isBoundedDefault) (by isBoundedDefault)]
+  refine liminf_le_liminf (Eventually.of_forall fun l => ?_)
+  rw [add_right_comm _ _ (decisionRate dep la c hk pick α)]
+  refine add_le_add ?_ le_rfl
+  refine (limsup_le_limsup (Eventually.of_forall fun j =>
+    outsideWith_le_decision dep la c hk l j hm (pick j) α (residualBetween dep la c l j hk))).trans ?_
+  exact limsup_add_le_of_nat _ _
 
 end Unisono.Solutions.Tight.Bellman
