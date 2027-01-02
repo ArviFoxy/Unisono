@@ -372,6 +372,14 @@ counts issued play commands and silent slots up to the same physical
 time. Proving savings requires a lower bound on the long-run value
 of issued play commands under the full prior that exceeds the fixed cost.
 
+`refill command budget` uses the same jump reserve. It charges the
+speed allowance only against missed samples. Extra skips themselves
+count as misses. [Solving for the skip count](docs/theorems.md#limiting-forward-jumps)
+gives a cost of `c.missed / (1−u)` per predicted silent slot in the
+bound, where `u` is the configured speed limit. When the receiver
+plays most slots, the smaller fixed allowance can outweigh this
+increase. The proof keeps the smaller total. The score is unchanged.
+
 `Bellman uncovered frames` uses the fact that a speaker incurs no timing
 cost on a source frame it never plays. The [combined bound](docs/theorems.md#sharing-the-timing-allowance)
 uses that fact to reduce the allowance for misses and extra skips.
@@ -438,9 +446,11 @@ still needs bounds on foregone playback and excess clock error.
 `PrefixSkips` checks a [bound on skipped source frames](docs/theorems.md#skips-from-requested-positions).
 It uses the positions requested by the receiver. Ordinary speed-limited
 steps contribute zero in exact arithmetic. A late callback can erase
-an intermediate position and join two advances. The bound reserves
-at most `2u` extra frames per erased play for this effect, where `u`
-is the configured speed bound. The missed output itself costs one miss.
+an intermediate position and join two advances. The trace check reserves
+`2u` extra frames per erased play, where `u` is the configured speed
+bound. For the full-prior bound, a block with `n > 0` late outputs
+needs at most `(n + 1)u` extra frames because adjacent erasures share
+an advance. Each silent output still counts as one miss.
 
 With `--prior FILE`, add `--static-runs N` to compare the bound with
 `N` propagation draws, with or without playback. These draws also
@@ -547,10 +557,11 @@ The expected savings under the full prior remain open.
 
 `carried receiver` combines the receiver's timing estimates with the
 full speed-change allowance, predicted mutes and device deadlines.
-For extra source skips it takes the least of the allowances from clock
-limits, issued positions and the forward jump limit. This row mixes analytical bounds
-with finite-window estimates of unknown rates. A positive margin here
-does not certify savings over silence.
+For extra source skips it takes the smallest of four allowances based
+on clock limits, issued positions, the forward jump limit and the
+refill budget. This row mixes analytical bounds with finite-window
+estimates of unknown rates. A positive margin here does not certify
+savings over silence.
 
 `barriers` counts timely callbacks where every continuous playback path
 from the last rendered position would need a frame absent at the request.

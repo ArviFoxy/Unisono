@@ -6860,6 +6860,10 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   check (limit 4 == 1 && limit 3 < 1 && limit 0 == 0 && limit 12 == 1.25 &&
       skipLimit (0.25 : Float) 1 0.125 8 4 == 3)
     "a positive whole skip can use the speed margin once, and reserve and refill enter once"
+  let (raw,fee) := refillTerms (0.25 : Float) 0 1
+  check (raw == 0 && fee * 3 == 1 && 0.25 * 3 < 1 &&
+      refillTerms (0 : Float) 0.125 1 == (0.125,0))
+    "solving for skips must also pay the speed allowance on the skipped frame"
   let kn := p.knobs
   let stopped := {p with knobs := {kn with speedBound := 0}}
   let traversed := {p with knobs := {kn with maxLat := kn.speedBound * kn.ermRoundDur}}
@@ -10181,6 +10185,14 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (audible == 1 && offered == 0.5 && audible == offered + erasedSkipPrice 0.25 1 &&
       offered + 0.25 < audible)
     "pay for both advances adjacent to an erased position"
+  -- Erase the two middle commands in a single late prefix. Three
+  -- fractional edges merge. Omitting the boundary allowance loses a skip.
+  let three := commandSkip (0.25 : Float) 0 1.25 0 + commandSkip 0.25 1.25 2.5 0 +
+    commandSkip 0.25 2.5 4 0
+  check (three == 0.25 && three + blockSkipPrice 0.25 1 2 1 == audible &&
+      three + blockSkipPrice 0.25 1 2 0 < audible &&
+      blockSkipPrice (0.25 : Float) 1 2 2 == 2 * erasedSkipPrice 0.25 1)
+    "share the middle advance only inside a late callback prefix"
   check (ys.late == 2 && ys.policy == 0 && ys.erasedPlays == 2 && ys.issuedAdvance == 0)
     "a late prefix with all commands issued counts only the late samples"
   let certify (t : Float) (out : List (Nat × Float)) (n : Nat) :=
@@ -11564,6 +11576,12 @@ private def serviceLimits (cfg : AlgConfig (Fin H) R Float) (c : EvalWeights Flo
     lostCreditLimit 1 rate (cfg.speakerLead r) (cfg.outBlock r) (pause r)
   (erased, c.missed * erased)
 
+private def firstLateMean (cfg : AlgConfig (Fin H) R Float) : Float :=
+  speakerMean fun r =>
+    let lead := cfg.speakerLead r
+    let block := cfg.outBlock r
+    firstLateLimit cfg.rate lead block (pauseSplit cfg.rate lead block)
+
 /-- Sum the remaining charges directly. Subtracting the old sync cap
 from a total can lose all the smaller terms at large sync weights. -/
 private def probeFixed (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
@@ -12098,9 +12116,26 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     IO.println (s!"{label} jump-limited command budget /s fixed {fmtF jumpFixed 6} " ++
       s!"per predicted mute {fmtF c.missed 9} sufficient prediction rate {jumpAllowed} " ++
       "(prior prediction rate open)")
+    let (share,fee) := refillTerms u p.playout.jumpRefill c.missed
+    let baseSkip := share * full + fee * erased
+    let fixedRefill := targetTail + (sync + latency + tracking) + carried + baseSkip + closure
+    let roomRefill := c.missed * rate * Float.exp (-maxClockLogRateK) - fixedRefill
+    let allowedRefill := if roomRefill > 0 && c.missed + fee > 0 then
+        s!"< {fmtF (roomRefill / (c.missed + fee)) 6} slots/s" else "none"
+    unless baseSkip.isFinite && 0 ≤ baseSkip && 0 ≤ fee && fee.isFinite do
+      throw (IO.userError s!"Invalid jump refill terms for {label}")
+    IO.println (s!"{label} refill command budget /s fixed {fmtF fixedRefill 6} " ++
+      s!"including skip allowance {fmtF baseSkip 9}, per predicted mute {fmtF (c.missed + fee) 9} " ++
+      s!"sufficient prediction rate {allowedRefill} (prior prediction rate open)")
     let erasedPrice := erasedSkipPrice u c.missed
+    let first := firstLateMean cfg
+    let merged := blockSkipPrice u c.missed erased first
+    unless merged.isFinite && 0 ≤ merged && first ≤ erased &&
+        merged ≤ erasedPrice * erased + 1e-9 * (1 + merged) do
+      throw (IO.userError s!"Invalid late callback skip allowance for {label}")
     IO.println (s!"{label} skip allowance per erased play {fmtF erasedPrice 9} " ++
-      s!"weighted /s {fmtF (erasedPrice * erased) 9} in addition to issued advances " ++
+      s!"weighted /s {fmtF (erasedPrice * erased) 9}, late blocks /s {fmtF first 9}, " ++
+      s!"shared edges weighted /s {fmtF merged 9} in addition to issued advances " ++
       s!"(prior command rate open)")
     let base := fixed + extra * erased + closure
     let balance := c.missed * rate * Float.exp (-maxClockLogRateK) - base
@@ -14713,11 +14748,13 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
               net t ≤ realized t + transfer t + tol do
             throw (IO.userError "Issued positions do not cover the observed missed samples")
         let (limit,closure) := serviceLimits cfg weights
+        let grouped := blockSkipPrice tkn.speedBound weights.missed limit (firstLateMean cfg)
         IO.println (s!"{label} position estimate /s issued advances {mean advances} " ++
           s!"merged allowance {mean (fun t => b * erased t)} " ++
           s!"actual skips {mean (fun t => weights.missed * t.result.skipped)} " ++
           s!"net {mean net} realized {mean realized} transfer {mean transfer} " ++
-          s!"long-run transfer limit {fmtF (closure + b * limit) 6} (prior net open)")
+          s!"long-run transfer limit {fmtF (closure + b * limit) 6} " ++
+          s!"grouped margin correction {fmtF (closure + grouped) 6} (prior net open)")
       else
         IO.println s!"{label} position estimate unavailable, some callbacks outlast the drain"
       -- Remove pre-capture misses before clipping the physical floor.
@@ -15375,21 +15412,25 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         let predicted := pool (·.commands.predictedMuted)
         let byClock := restartSkipRate cfg.rate tkn.speedBound m +
           skipPerMute tkn.speedBound m * (predicted + erased)
-        let byCommand := pool advances + erasedSkipPrice tkn.speedBound m * erased
+        let byCommand := pool advances + blockSkipPrice tkn.speedBound m erased (firstLateMean cfg)
         let pace := weights.roughness * carriedRoughRate cfg params
         let byJump := playbackRateCap m cfg.rate * jumpShare params
-        let skips := min (min byClock byCommand) byJump
+        let (share,fee) := refillTerms tkn.speedBound params.playout.jumpRefill m
+        let byRefill := share * playbackRateCap m cfg.rate + fee * (predicted + erased)
+        let skips := min (min byClock byCommand) (min byJump byRefill)
         let credit := m * pool intervals
         let debit := s + l + t + (pace + byJump + closure)
         IO.println (s!"{label} service comparison /s credit {fmtF credit 9} timing {fmtF (s+l+t) 9} " ++
           s!"roughness {fmtF pace 9} jump {fmtF byJump 9} late {fmtF closure 9} " ++
           s!"net {fmtF (credit-debit) 9} (finite-window estimates of open terms, no certificate)")
         let charge := s + l + t + (pace + (m * predicted + skips + closure))
-        unless charge.isFinite && 0 ≤ charge && 0 ≤ byClock && 0 ≤ byCommand && 0 ≤ byJump do
+        unless charge.isFinite && 0 ≤ charge && 0 ≤ byClock && 0 ≤ byCommand && 0 ≤ byJump &&
+            0 ≤ byRefill && byRefill.isFinite do
           throw (IO.userError "Invalid playback estimate from issued positions and pace")
         IO.println (s!"  carried receiver /s timing {fmtF (s+l+t) 9} roughness {fmtF pace 9} " ++
           s!"predictions {fmtF (m * predicted) 9} callbacks {fmtF closure 9} " ++
           s!"skips by clock {fmtF byClock 9} by position {fmtF byCommand 9} by jump {fmtF byJump 9} " ++
+          s!"by refill {fmtF byRefill 9} " ++
           s!"total {fmtF charge 9} margin {fmtF (floor-charge) 9} " ++
           "(finite-window estimates of open terms, no certificate)")
     for n in [0:params.fecParities+1] do

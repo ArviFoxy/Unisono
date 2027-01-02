@@ -5402,6 +5402,24 @@ even with zero reserve and refill. Three silent slots would supply
 only 3/4 of a frame. The total of four misses supplies one frame.
 There is no charge for how many times playback stopped.
 
+Write N = K − P for silent outputs. Moving uS to the left gives
+
+    (1 − u) S ≤ B + βK + uN.
+
+[`CleanWindows.skipPrefix_le_refill`](../lean/Unisono/Bellman/CleanWindows.lean)
+applies this to each speaker after device erasures. For any fixed
+u < 1, the initial cost MB/(1 − u) vanishes on division by the
+horizon. `skipRate_le_refill` therefore bounds the expected long-run
+skip cost, given the silent slot rate μ, by
+
+    F(μ) = M(βV + uμ)/(1 − u).
+
+The proof uses the upper clock rate V for the refill and the actual
+mute rate for the speed allowance. When u + β ≤ 1, u > 0 and M > 0, F(μ) is
+smaller than L exactly when μ < V(1 − u − β). The minimum retains L
+if the refill estimate is unhelpful. The same inequalities hold for
+arbitrary topology and symbolic weights under the full prior.
+
 ### Skips from requested positions
 
 The receiver may jump toward a fresh target after a gap if the first
@@ -5433,14 +5451,30 @@ on every prefix that actual skips are at most the sum of q plus
 `2u` per erased play. The proof carries the unused allowance across
 callbacks. There is no terminal payment per block.
 
-Write Q for the long-run rate of the expected sum of Mq per speaker.
-Use E for the device erasure limit above. Under the full prior
-`Restart.skipRate_le_positions` bounds the skip cost by `Q + 2uME`.
+Within a block, the request time is fixed and the output deadlines
+increase. [`Callback.closed_start`](../lean/Unisono/Bellman/FirstLate.lean)
+shows that a run of late slots can only start at the first slot of a
+block. [`Restart.skips_le_edges`](../lean/Unisono/Bellman/Restart.lean)
+reserves u per late slot plus u for the first late slot of each affected
+block. A silent command in a late prefix preserves the reserve for the
+next edge. This estimate and the per-erased-play check above both hold
+for every prefix, including a cutoff in the middle of a block.
+
+Write Q for the long-run rate of the expected sum of Mq per speaker,
+E for the late slot rate limit and B₀ for the first-slot rate limit.
+Under the full prior `Restart.skipRate_le_positions` bounds the skip
+cost by `Q + uM(E + B₀)`. The first deadline contributes one summand
+to E, so B₀ ≤ E. `Restart.positionBudget_le` proves that this allowance
+never exceeds the previous `Q + 2uME`. On the evaluator's 240-frame
+blocks, E is 41.433822 slots/s and B₀ is 0.183888 blocks/s. At the
+eight profile settings this reduces the device correction from
+0.069056 to 0.034681 cost units/s. The expectation Q is still open.
+
 [`CleanWindows.excess_le_budget`](../lean/Unisono/Bellman/CleanWindows.lean)
 uses the following upper bound on the settled service term of the
 Bellman comparison against every admissible competitor.
 
-    M N̂ + min(Mδ + M(1−u)μ, Q + 2uME, L)
+    M N̂ + min(Mδ + M(1−u)μ, Q + uM(E + B₀), L, F(μ))
 
 The compulsory device cost is common to the competitors. The other
 decisions, timing errors and roughness retain their own terms.
@@ -5450,19 +5484,23 @@ the forward jump allowance. The expected mute rate remains open.
 ### Combining coverage with the change of playback speed
 
 For absolute cost, restore the compulsory callback charge once.
-Write T for the [first-cover timing bound](#pricing-the-receivers-clock-correction),
-A for `carriedRoughRate`, M for the price of one missed sample and
+Write T for the [settled timing bound](#pricing-the-receivers-clock-correction).
+It takes the smaller of the probe bound and the first-cover estimate,
+which can use the relative timing of speakers on shared frames.
+The probe bound itself is capped by the analytic admission allowance Tₐ.
+The same T applies to the settled Bellman comparison above.
+Write A for `carriedRoughRate`, M for the price of one missed sample and
 δ for the capture deficit in frames per second used in the skip
 bound. Here δ concerns skipped frames. The regulator's pace limit
 is already included in A.
 
 [`CleanWindows.controller_le_predictions`](../lean/Unisono/Bellman/CleanWindows.lean)
-proves the following per-second bound under the full prior. All three
+proves the following per-second bound under the full prior. All four
 terms inside the minimum bound the same extra skipped samples.
 
 ```text
 J ≤ T + c.roughness × A + M N̂ + M E
-     + min(Mδ + M(1−u)(N̂ + E), Q + 2uME, L)
+     + min(Mδ + M(1−u)(N̂ + E), Q + uM(E + B₀), L, F(N̂ + E))
 ```
 
 The proof uses the receiver's actual history of proposed mutes and
@@ -5487,6 +5525,15 @@ the fixed cost in the evaluator's `jump-limited command budget` is
 
     D = Tₐ + c.roughness × A + L + M E.
 
+`controller_le_refill_forecast` replaces L with F(N̂ + E). The
+`refill command budget` includes F(E) in the fixed cost and charges
+M/(1 − u) per predicted silent slot. At the same replay settings,
+the skip allowance alone becomes 48.122656 + 0.000834028 N̂ units/s.
+For equal weights the sufficient upper limit on N̂ rises from
+47,817.949 to 47,818.013 slots/s. For all seven listening profiles
+the fixed cost still exceeds silence. Neither calculation proves a
+full-prior bound on N̂ sufficient to exclude silence.
+
 For a direct comparison with silence, let C be the liminf of expected
 issued play credit per second, averaged over speakers. Each issued play
 earns M before device erasures. `issuedCreditRate_eq_predicted` proves
@@ -5498,6 +5545,13 @@ This identity concerns totals. It gives no per-slot calibration guarantee.
 `max(0, C − D)` in the positive-part convention of `margin`. It uses
 the same physical cutoff on both sides, so the difference between the
 fast and slow clock rates does not enter as another charge.
+`margin_of_predictions` strengthens this comparison by replacing
+Tₐ with T and L with the minimum of all four skip bounds above.
+`issuedAllowance_le_jump` proves this threshold
+cannot increase. The first-cover timing rate, prediction rate and
+issued advances are full-prior quantities. Substituting measured
+window values only gives a diagnostic.
+
 `below_silence_of_issued_credit` would exclude silence if C > D.
 The missing result is a full-prior lower bound on C. When D already
 exceeds the maximum value of all slots, the timing or other fixed
@@ -11048,11 +11102,15 @@ networked inputs remains open.
 For `positionMargin`, also replace the delivered skip count in B with
 the [sum of requested advances](#skips-from-requested-positions)
 priced at M. Keep timing and roughness on the physical trace. Then
-`positionMargin_le` bounds this margin by `G + A + 2uME`, where E here
-is the erasure limit in slots per speaker-second. A covers the erased
-output slots and `2uME` covers the change in skipped frames.
+`positionMargin_le` bounds this margin by `G + A + uM(E + B₀)`, where E
+limits late output slots and B₀ limits affected blocks per speaker-second.
+A covers the erased output slots and `uM(E + B₀)` covers the change in
+skipped frames.
 `below_silence_of_positions` requires this new margin to exceed
-`A + 2uME`. Its sign under the full prior remains open.
+`A + uM(E + B₀)`. Its sign under the full prior remains open. The
+evaluator's `position estimate` also checks the separate correction
+based on observed erased commands. Its `long-run transfer limit`
+applies to that per-command correction.
 
 #### How forecast errors affect savings
 

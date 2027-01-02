@@ -492,16 +492,17 @@ def positionMargin : ℝ≥0∞ :=
   liminf (fun t => (expected dep la c hk true t - positionDebitMean dep la c hk t) /
     ENNReal.ofReal t) atTop
 
-private theorem debitMean_le_positions :
+private theorem debitMean_le_correction (charge : U → ℝ≥0∞)
+    (h : ∀ p, skipPrefix dep la c (kn := kn) T p ≤ Restart.advancePrefix dep la c hk T p +
+      charge p) :
     debitMean dep la c (kn := kn) T ≤ positionDebitMean dep la c hk T +
-      B * ∫⁻ p, Callback.erasures dep la c hk T p ∂unifiedMeasure := by
+      ∫⁻ p, charge p ∂unifiedMeasure := by
   have hm : Measurable fun p => nonMissPrefix dep la c T p kn + Restart.advancePrefix dep la c hk T p :=
     (measurable_nonMissPrefix dep la c T kn).add (Restart.measurable_advancePrefix dep la c hk T)
-  rw [positionDebitMean,← lintegral_const_mul _ (Callback.measurable_erasures dep la c hk T),
-    ← lintegral_add_left hm]
+  rw [positionDebitMean,← lintegral_add_left hm]
   refine lintegral_mono fun p => ?_
   rw [add_assoc]
-  exact add_le_add le_rfl (Restart.skipPrefix_le_advances dep la c hk T p)
+  exact add_le_add le_rfl (h p)
 
 private theorem revenue_erased (p : U) :
     revenue dep la c hk true T p = revenue dep la c hk false T p +
@@ -551,7 +552,8 @@ theorem forecastMargin_le :
     change ENNReal.ofReal ((M) * (kn.speedBound + kn.speedBound)) = _
     rw [ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal,mul_comm]
   rw [expected_erased,← mul_assoc,← he]
-  exact debitMean_le_positions dep la c hk t
+  rw [← lintegral_const_mul _ (Callback.measurable_erasures dep la c hk t)]
+  exact debitMean_le_correction dep la c hk t _ (Restart.skipPrefix_le_advances dep la c hk t)
 
 /-- Optimism in rendered credit and pessimism in requested credit
 can both understate the device correction. Only the former can also
@@ -606,31 +608,28 @@ theorem below_silence_of_forecast (rendered requested : Time → ℝ≥0∞)
     (tsub_le_iff_right.mpr (forecastMargin_error dep la c hk rendered requested)))
 
 include hR hp in
-/-- Replacing delivered skips by commanded advances loses at most
-the two residual fractions per erased play in the lower bound.
-The callback term separately accounts for the lost output itself. -/
+/-- Count joined advances inside each callback together. The erased
+output itself is still priced once by the callback credit limit. -/
 theorem positionMargin_le :
     positionMargin dep la c hk ≤ margin dep la c hk +
       (ENNReal.ofReal (Callback.creditLimit dep c pause) +
-        B * ENNReal.ofReal (Callback.erasureLimit dep pause)) := by
-  have he := (Adaptive.Unified.longRun_const_mul_le
-    (ENNReal.ofReal_ne_top (r := erasedSkipPrice kn.speedBound (M))) _).trans
-    (mul_le_mul_right (Callback.erasure_rate dep la c hk hp hR) _)
+        Restart.edgeBudget dep c (kn := kn) pause) := by
   rw [← add_assoc]
   refine le_trans ?_ (add_le_add (tsub_le_iff_right.mp (margin_mem dep la c hk hR hp).1) le_rfl)
   unfold positionMargin issuedMargin
-  refine transfer_margin (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top) he ?_
+  refine transfer_margin ENNReal.ofReal_ne_top (Restart.edge_rate dep c hk hR hp) ?_
   intro t
   refine tsub_le_iff_right.mpr ?_
-  rw [add_assoc,add_comm (B * _)]
-  exact (tsub_le_iff_right.mp le_rfl).trans (add_le_add le_rfl (debitMean_le_positions dep la c hk t))
+  rw [add_assoc,add_comm (∫⁻ p, Restart.edgePrefix dep c (kn := kn) t p ∂unifiedMeasure)]
+  exact (tsub_le_iff_right.mp le_rfl).trans (add_le_add le_rfl
+    (debitMean_le_correction dep la c hk t _ (Restart.skipPrefix_le_blocks dep la c hk t)))
 
 include hR hp in
 /-- A sufficient test on a full-prior expectation. Its sign remains
 to be proved for the implemented controller. -/
 theorem below_silence_of_positions
     (hs : ENNReal.ofReal (Callback.creditLimit dep c pause) +
-        B * ENNReal.ofReal (Callback.erasureLimit dep pause) < positionMargin dep la c hk) :
+        Restart.edgeBudget dep c (kn := kn) pause < positionMargin dep la c hk) :
     (S).avgExpectedCost unifiedMeasure (W) la c <
       (Z).leastExpectedCost unifiedMeasure (W) la c :=
   below_silence dep la c hk ((tsub_pos_of_lt hs).trans_le
@@ -821,36 +820,86 @@ theorem issuedRate_split :
   refine lintegral_mono fun p => ?_
   exact issuedService_split dep la c hk t p
 
-/-- Choose the smallest of three bounds on the same skips. The jump
-allowance uses neither timing forecasts nor empirical position changes. -/
-def serviceBudget (a : Fin R → ℝ) : ℝ≥0∞ :=
-  c.missed * Restart.predictionRate dep la c hk +
-    min (min (Restart.skipBudget dep la c kn) (Restart.positionBudget dep la c hk a))
-      (Pace.jumpRate dep la c kn)
+section Refill
 
-include hR hp in
-theorem serviceExcessRate_le_budget :
-    serviceExcessRate dep la c (kn := kn) ≤ serviceBudget dep la c hk pause :=
-  (serviceExcessRate_le_issued dep la c hk).trans
-    ((issuedRate_split dep la c hk).trans (add_le_add le_rfl
-      (le_min (le_min (Restart.skipRate_le dep la c hk)
-        (Restart.skipRate_le_positions dep la c hk hR hp)) (Pace.skipRate_le dep la c hk))))
+local notation "tp" => tightParamsOfDeployment dep la c kn
+local notation "terms" => refillTerms kn.speedBound (Playout.jumpRefill (DerivedParams.playout tp)) (M)
+local notation "share" => ENNReal.ofReal (Prod.fst terms)
+local notation "fee" => ENNReal.ofReal (Prod.snd terms)
+local notation "stock" => (M) * max 0 (Playout.jumpCap (DerivedParams.playout tp)) / (1 - kn.speedBound)
+local notation "full" => ENNReal.ofReal ((M) * dep.rate * Real.exp maxClockLogRate)
 
-include hR hp in
-/-- Replace the settled missed-sample component of the Bellman
-comparison with local predictions, source advances and a device limit.
-Speed changes include those across gaps. Timing and the other decisions
-retain their prices. -/
-theorem excess_le_budget {Msg : Type} {τ : CodedSolution H R Msg}
-    (hτ : UnifiedCompared dep la c kn.speedBound Msg τ) :
-    (S).avgExpectedCost unifiedMeasure (W) la c -
-      τ.leastExpectedCost unifiedMeasure (W) la c ≤
-    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
-      (Readout.timingRate dep la c hk +
-        (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
-          serviceBudget dep la c hk pause))) atTop :=
-  excess_of_settled_rates dep la c hk hτ (Readout.timing_bounds dep la c hk hR)
-    (serviceExcessRate_le_budget dep la c hk hR hp)
+omit pop [TimingSupport pop] in
+/-- A skip can itself consume the speed allowance. Solve for this
+feedback before pricing a silent slot, retaining the initial reserve. -/
+private theorem solve_refill {u m cap refill k n s : ℝ}
+    (hu : 0 ≤ u) (hu' : u < 1) (hm : 0 ≤ m)
+    (hs : s ≤ skipLimit u cap refill k (n+s)) :
+    m*s ≤ (refillTerms u refill m).1 * (m*k) + (refillTerms u refill m).2 * n +
+      m * max 0 cap / (1-u) := by
+  change s ≤ max 0 cap + max 0 refill * k + u * min k (n+s) at hs
+  have h := hs.trans (add_le_add le_rfl (mul_le_mul_of_nonneg_left (min_le_right ..) hu))
+  change m*s ≤ max 0 refill / (1-u) * (m*k) + m*u/(1-u)*n + m * max 0 cap / (1-u)
+  have hd := sub_pos.mpr hu'
+  field_simp
+  linarith only [mul_le_mul_of_nonneg_left h hm]
+
+include hk in
+private theorem refill_speaker (p : U) (r : Fin R) :
+    ENNReal.ofReal ((M) * Gap.skips ((K) p r) ((playsOf) p r)) ≤
+      share * ENNReal.ofReal ((M) * ((K) p r)) +
+      fee * ENNReal.ofReal (Gap.mutes ((K) p r) ((playsOf) p r)) + ENNReal.ofReal (stock) := by
+  have hs := Pace.skips_le_limit dep la c hk p r ((K) p r)
+  rw [Gap.missed_eq] at hs
+  have h := solve_refill hk.speedBound_nonneg hk.speedBound_lt_one c.missed.coe_nonneg hs
+  have hd := (sub_pos.mpr hk.speedBound_lt_one).le
+  have hf : 0 ≤ (terms).1 := div_nonneg (le_max_left ..) hd
+  have hg : 0 ≤ (terms).2 := div_nonneg (mul_nonneg c.missed.coe_nonneg hk.speedBound_nonneg) hd
+  refine (ENNReal.ofReal_le_ofReal h).trans (ENNReal.ofReal_add_le.trans
+    (add_le_add (ENNReal.ofReal_add_le.trans ?_) le_rfl))
+  exact add_le_add (ENNReal.ofReal_mul hf).le (ENNReal.ofReal_mul hg).le
+
+include hk in
+/-- Only the initial jump balance enters as a constant. The rate
+part uses the same physical outputs and silent slots as the score. -/
+theorem skipPrefix_le_refill (p : U) :
+    skipPrefix dep la c (kn := kn) T p ≤
+      share * (W p).accruedCost ((Z).plays (W p) la) c T +
+      fee * Restart.mutes dep la c kn T p + ENNReal.ofReal (stock) := by
+  rw [silence_by_speaker,Restart.mutes_eq]
+  refine (mul_le_mul_right (sum_le_sum (fun r _ => refill_speaker dep la c hk T p r))
+    ((R : ℝ≥0∞)⁻¹)).trans ?_
+  rw [sum_add_distrib,sum_add_distrib,sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,
+    ← mul_sum,← mul_sum,mul_add,mul_add,← mul_assoc _ (R : ℝ≥0∞)]
+  refine add_le_add (le_of_eq ?_) ((mul_le_mul_left (ENNReal.inv_mul_le_one _) _).trans
+    (one_mul _).le)
+  rw [mul_left_comm _ share, mul_left_comm _ fee]
+
+/-- Miss-weighted skip cost as a function of the silent output rate,
+without requiring an estimate of the receiver's individual jumps. -/
+def refillBudget (muted : ℝ≥0∞) : ℝ≥0∞ := share * full + fee * muted
+
+include hk in
+theorem skipRate_le_refill :
+    longRun (fun t => ∫⁻ p, skipPrefix dep la c (kn := kn) t p ∂unifiedMeasure) ≤
+      refillBudget dep la c (kn := kn) (Restart.muteRate dep la c kn) := by
+  let charges (t : Time) := share * silencePrefix dep la c t +
+    fee * ∫⁻ p, Restart.mutes dep la c kn t p ∂unifiedMeasure
+  refine le_trans (b := longRun charges) ?_ ?_
+  · refine Callback.drop_constant (ENNReal.ofReal_ne_top (r := stock)) fun t =>
+      (lintegral_mono (skipPrefix_le_refill dep la c hk t)).trans_eq ?_
+    have hm := Restart.measurable_mutes dep la c (kn := kn) t
+    have hf : Measurable fun p => fee * Restart.mutes dep la c kn t p := measurable_const.mul hm
+    rw [lintegral_add_right _ measurable_const,lintegral_const,measure_univ,mul_one,
+      lintegral_add_right _ hf,
+      lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,lintegral_const_mul _ hm]
+    rfl
+  · have h : longRun (silencePrefix dep la c) ≤ full := unified_silence_avgExpectedCost_le dep la c
+    exact (Adaptive.Unified.longRun_add_le _ _).trans (add_le_add
+      ((Adaptive.Unified.longRun_const_mul_le ENNReal.ofReal_ne_top _).trans (mul_le_mul_right h _))
+      (Adaptive.Unified.longRun_const_mul_le ENNReal.ofReal_ne_top _))
+
+end Refill
 
 local notation "paceCost" => ENNReal.ofReal (Pace.roughRate dep la c kn)
 local notation "P" => Restart.predictionRate dep la c hk
@@ -859,22 +908,70 @@ local notation "C" a:max => ENNReal.ofReal (Callback.creditLimit dep c a)
 local notation "q" => ENNReal.ofReal (skipPerMute kn.speedBound (M))
 local notation "base" => ENNReal.ofReal (restartSkipRate dep.rate kn.speedBound (M))
 
-/-- The predicted mute rate plus the device erasure envelope also
-bounds the missing advance at a restart. The other estimate uses
-the advances in actual commands. Choose after taking expectations. -/
+/-- Four bounds on the same skipped frames. The clock and refill
+bounds depend on the silent output rate. The position and jump
+bounds do not. Choose after integrating over the full prior. -/
+def skipAllowance (a : Fin R → ℝ) (muted : ℝ≥0∞) : ℝ≥0∞ :=
+  min (min (base + q * muted) (Restart.positionBudget dep la c hk a))
+    (min (Pace.jumpRate dep la c kn) (refillBudget dep la c (kn := kn) muted))
+
+include hR hp in
+private theorem skipRate_le_allowance :
+    longRun (fun t => ∫⁻ p, skipPrefix dep la c (kn := kn) t p ∂unifiedMeasure) ≤
+      skipAllowance dep la c hk pause (Restart.muteRate dep la c kn) :=
+  le_min (le_min (Restart.skipRate_le dep la c hk)
+    (Restart.skipRate_le_positions dep la c hk hR hp))
+    (le_min (Pace.skipRate_le dep la c hk) (skipRate_le_refill dep la c hk))
+
+def serviceBudget (a : Fin R → ℝ) : ℝ≥0∞ :=
+  c.missed * P + skipAllowance dep la c hk a (Restart.muteRate dep la c kn)
+
+include hR hp in
+theorem serviceExcessRate_le_budget :
+    serviceExcessRate dep la c (kn := kn) ≤ serviceBudget dep la c hk pause :=
+  (serviceExcessRate_le_issued dep la c hk).trans
+    ((issuedRate_split dep la c hk).trans
+      (add_le_add le_rfl (skipRate_le_allowance dep la c hk hR hp)))
+
+include hR hp in
+/-- Replace the settled missed-sample component of the Bellman
+comparison with local predictions, source advances and a device limit.
+Speed changes include those across gaps. Timing and the other decisions
+retain their prices. -/
+theorem excess_le_budget (pairs : ℕ) {Msg : Type} {τ : CodedSolution H R Msg}
+    (hτ : UnifiedCompared dep la c kn.speedBound Msg τ) :
+    (S).avgExpectedCost unifiedMeasure (W) la c -
+      τ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      (settledTiming dep la c hk pairs +
+        (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
+          serviceBudget dep la c hk pause))) atTop :=
+  excess_of_settled_rates dep la c hk hτ (settledTiming_bounds dep la c hk pairs hR)
+    (serviceExcessRate_le_budget dep la c hk hR hp)
+
+/-- Predicted mutes and device erasures together cover all silent outputs. -/
 def predictedSkips (a : Fin R → ℝ) : ℝ≥0∞ :=
-  min (min (base + q * (P + E a)) (Restart.positionBudget dep la c hk a))
-    (Pace.jumpRate dep la c kn)
+  skipAllowance dep la c hk a (P + E a)
+
+include hR hp in
+private theorem allowance_le_predictions :
+    skipAllowance dep la c hk pause (Restart.muteRate dep la c kn) ≤
+      predictedSkips dep la c hk pause := by
+  have hm := (Restart.muteRate_bounds dep la c hk hR hp).2
+  exact min_le_min
+    (min_le_min (add_le_add le_rfl (mul_le_mul_right hm _)) le_rfl)
+    (min_le_min le_rfl (add_le_add le_rfl (mul_le_mul_right hm _)))
+
+theorem predictedSkips_le_jump (a : Fin R → ℝ) :
+    predictedSkips dep la c hk a ≤ Pace.jumpRate dep la c kn :=
+  (min_le_right ..).trans (min_le_left ..)
 
 include hR hp in
 theorem missedRate_le_predictions :
     Pace.missedRate dep la c kn ≤
       (c.missed * P + predictedSkips dep la c hk pause) + C pause := by
-  have h₁ : serviceBudget dep la c hk pause ≤
-      c.missed * P + predictedSkips dep la c hk pause := by
-    refine add_le_add le_rfl (min_le_min (min_le_min ?_ le_rfl) le_rfl)
-    exact add_le_add le_rfl (mul_le_mul_right (Restart.muteRate_bounds dep la c hk hR hp).2 _)
-  have h₂ := (serviceExcessRate_le_budget dep la c hk hR hp).trans h₁
+  have h₂ := (serviceExcessRate_le_budget dep la c hk hR hp).trans
+    (add_le_add le_rfl (allowance_le_predictions dep la c hk hR hp))
   refine le_trans ?_ ((Adaptive.Unified.longRun_add_le _ _).trans
     (add_le_add h₂ (Callback.callbackValue_rate dep c hR hp)))
   refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
@@ -888,11 +985,20 @@ def receiverBudget (a : Fin R → ℝ) : ℝ≥0∞ :=
   c.roughness * paceCost + (c.missed * P + predictedSkips dep la c hk a + C a)
 
 include hR hp in
-theorem controller_le_predictions :
-    (S).avgExpectedCost unifiedMeasure (W) la c ≤
-      Readout.timingRate dep la c hk + receiverBudget dep la c hk pause :=
-  (Pace.controller_le dep la c hk (Readout.timing_bounds dep la c hk hR)).trans
+private theorem controller_le_timed_predictions {t : ℝ≥0∞} (ht : TimingBound dep la c kn t) :
+    (S).avgExpectedCost unifiedMeasure (W) la c ≤ t + receiverBudget dep la c hk pause :=
+  (Pace.controller_le dep la c hk ht).trans
     (add_le_add le_rfl (add_le_add le_rfl (missedRate_le_predictions dep la c hk hR hp)))
+
+include hR hp in
+theorem controller_le_predictions (pairs : ℕ) :
+    (S).avgExpectedCost unifiedMeasure (W) la c ≤
+      settledTiming dep la c hk pairs + receiverBudget dep la c hk pause :=
+  controller_le_timed_predictions dep la c hk hR hp (settledTiming_bounds dep la c hk pairs hR)
+
+private theorem settledTiming_le_admitted (pairs : ℕ) :
+    settledTiming dep la c hk pairs ≤ admittedTimingRate dep la c kn pairs :=
+  (min_le_left ..).trans (probeTimingRate_le dep la c kn pairs)
 
 include hR hp in
 /-- This is the estimate using the receiver's first-cover readings
@@ -900,8 +1006,19 @@ with a clock error allowance. Its inputs are full-prior moments. -/
 theorem controller_le_receiver_estimates :
     (S).avgExpectedCost unifiedMeasure (W) la c ≤
       Readout.probeRate dep la c hk + receiverBudget dep la c hk pause :=
-  (controller_le_predictions dep la c hk hR hp).trans
+  (controller_le_timed_predictions dep la c hk hR hp (Readout.timing_bounds dep la c hk hR)).trans
     (add_le_add (Readout.timingRate_le_probe dep la c hk hR) le_rfl)
+
+include hR hp in
+/-- Use the analytic timing cap and any one of the four skip estimates. -/
+private theorem controller_le_skip_bound (pairs : ℕ) {skips : ℝ≥0∞}
+    (hs : predictedSkips dep la c hk pause ≤ skips) :
+    (S).avgExpectedCost unifiedMeasure (W) la c ≤
+      admittedTimingRate dep la c kn pairs + (c.roughness * paceCost +
+        (c.missed * P + skips + C pause)) :=
+  (controller_le_predictions dep la c hk hR hp pairs).trans
+    (add_le_add (settledTiming_le_admitted dep la c hk pairs)
+      (add_le_add le_rfl (add_le_add (add_le_add le_rfl hs) le_rfl)))
 
 /-- An analytic timing and device allowance independent of the unknown
 command frequency. The coefficient of that frequency is M + M(1-u). -/
@@ -912,10 +1029,9 @@ include hR hp in
 theorem controller_le_carried_forecast (pairs : ℕ) :
     (S).avgExpectedCost unifiedMeasure (W) la c ≤
       fixedAllowance dep la c (kn := kn) pairs pause + ((c.missed : ℝ≥0∞) + q) * P := by
-  refine (Pace.controller_le dep la c hk (probeTiming_bounds dep la c hk pairs hR)).trans ?_
-  refine (add_le_add (probeTimingRate_le dep la c kn pairs)
-    (add_le_add le_rfl ((missedRate_le_predictions dep la c hk hR hp).trans
-      (add_le_add (add_le_add le_rfl ((min_le_left ..).trans (min_le_left ..))) le_rfl)))).trans_eq ?_
+  refine (controller_le_skip_bound dep la c hk hR hp pairs
+    (skips := base + q * (P + E pause))
+    ((min_le_left ..).trans (min_le_left ..))).trans_eq ?_
   rw [fixedAllowance,mul_add q,add_mul]
   ac_rfl
 
@@ -941,10 +1057,8 @@ include hR hp in
 theorem controller_le_jump_forecast (pairs : ℕ) :
     (S).avgExpectedCost unifiedMeasure (W) la c ≤
       jumpAllowance dep la c (kn := kn) pairs pause + c.missed * P := by
-  refine (Pace.controller_le dep la c hk (probeTiming_bounds dep la c hk pairs hR)).trans ?_
-  refine (add_le_add (probeTimingRate_le dep la c kn pairs)
-    (add_le_add le_rfl ((missedRate_le_predictions dep la c hk hR hp).trans
-      (add_le_add (add_le_add le_rfl (min_le_right ..)) le_rfl)))).trans_eq ?_
+  refine (controller_le_skip_bound dep la c hk hR hp pairs
+    (predictedSkips_le_jump dep la c hk pause)).trans_eq ?_
   unfold jumpAllowance
   ac_rfl
 
@@ -956,6 +1070,41 @@ theorem below_silence_of_jump_forecast (pairs : ℕ)
     (S).avgExpectedCost unifiedMeasure (W) la c <
       (Z).leastExpectedCost unifiedMeasure (W) la c :=
   (controller_le_jump_forecast dep la c hk hR hp pairs).trans_lt
+    (h.trans_le (unified_silence_leastExpectedCost_ge dep la c hR))
+
+/-- Fixed cost for the refill test. The late-slot limit enters
+both the missed-output account and the skip bound. -/
+def refillAllowance (pairs : ℕ) (a : Fin R → ℝ) : ℝ≥0∞ :=
+  admittedTimingRate dep la c kn pairs + c.roughness * paceCost +
+    refillBudget dep la c (kn := kn) (E a) + C a
+
+/-- One silent output plus its part of the skip allowance. -/
+def refillMutePrice : ℝ≥0∞ :=
+  c.missed + ENNReal.ofReal
+    (refillTerms kn.speedBound (tightParamsOfDeployment dep la c kn).playout.jumpRefill (M)).2
+
+include hR hp in
+theorem controller_le_refill_forecast (pairs : ℕ) :
+    (S).avgExpectedCost unifiedMeasure (W) la c ≤
+      refillAllowance dep la c (kn := kn) pairs pause +
+        refillMutePrice dep la c (kn := kn) * P := by
+  refine (controller_le_skip_bound dep la c hk hR hp pairs
+    (skips := refillBudget dep la c (kn := kn) (P + E pause))
+    ((min_le_right ..).trans (min_le_right ..))).trans_eq ?_
+  unfold refillAllowance refillBudget refillMutePrice
+  rw [add_mul,mul_add]
+  ac_rfl
+
+include hR hp in
+/-- The long-run command prediction rate remains open. This test
+requires no estimate of individual restart positions. -/
+theorem below_silence_of_refill_forecast (pairs : ℕ)
+    (h : refillAllowance dep la c (kn := kn) pairs pause +
+        refillMutePrice dep la c (kn := kn) * P <
+      ENNReal.ofReal ((M) * dep.rate * Real.exp (-maxClockLogRate))) :
+    (S).avgExpectedCost unifiedMeasure (W) la c <
+      (Z).leastExpectedCost unifiedMeasure (W) la c :=
+  (controller_le_refill_forecast dep la c hk hR hp pairs).trans_lt
     (h.trans_le (unified_silence_leastExpectedCost_ge dep la c hR))
 
 /-- The liminf of issued play credit. Each issued sample earns its
@@ -988,27 +1137,51 @@ theorem issuedCreditRate_eq_predicted :
     refine (lintegral_mono (fun p => (Restart.prediction_prefix dep la c hk t p).1)).trans_eq ?_
     rw [lintegral_add_right _ measurable_const,lintegral_const,measure_univ,mul_one]
 
+/-- A credit threshold that can use actual first-cover timing and
+issued positions. Both are expectations on the same full prior. -/
+def issuedAllowance (pairs : ℕ) (a : Fin R → ℝ) : ℝ≥0∞ :=
+  settledTiming dep la c hk pairs +
+    c.roughness * paceCost + predictedSkips dep la c hk a + C a
+
+theorem issuedAllowance_le_jump (pairs : ℕ) (a : Fin R → ℝ) :
+    issuedAllowance dep la c hk pairs a ≤ jumpAllowance dep la c (kn := kn) pairs a :=
+  add_le_add (add_le_add (add_le_add (settledTiming_le_admitted dep la c hk pairs) le_rfl)
+    (predictedSkips_le_jump dep la c hk a)) le_rfl
+
 include hR hp in
-/-- Direct savings comparison. Cancel silent samples at each physical
-cutoff before bounding the costs, avoiding any difference between upper
-and lower output clock rates. No coverage hypothesis is used here. -/
-theorem margin_of_issued_credit (pairs : ℕ) :
-    issuedCreditRate dep la c hk - jumpAllowance dep la c (kn := kn) pairs pause ≤
+/-- No upper bound on the forecast error or the commanded jumps is
+assumed. Taking the smaller of the timing bounds after integration
+does not require the events responsible for skips to be independent. -/
+theorem margin_of_predictions (pairs : ℕ) :
+    issuedCreditRate dep la c hk - issuedAllowance dep la c hk pairs pause ≤
       margin dep la c hk := by
-  let D := admittedTimingRate dep la c kn pairs + c.roughness * paceCost + Pace.jumpRate dep la c kn
-  have hd : D ≠ ⊤ := by unfold D admittedTimingRate Pace.jumpRate; finiteness
+  let D := settledTiming dep la c hk pairs +
+    c.roughness * paceCost + predictedSkips dep la c hk pause
+  have hd : D ≠ ⊤ := by
+    refine ne_top_of_le_ne_top (b := jumpAllowance dep la c (kn := kn) pairs pause)
+      ?_ (le_trans le_self_add (issuedAllowance_le_jump dep la c hk pairs pause))
+    unfold jumpAllowance admittedTimingRate Pace.jumpRate
+    finiteness
+  have hs := (skipRate_le_allowance dep la c hk hR hp).trans
+    (allowance_le_predictions dep la c hk hR hp)
   have hdebit : longRun (debitMean dep la c (kn := kn)) ≤ D := by
-    refine (Pace.physical_add_le dep la c hk (probeTiming_bounds dep la c hk pairs hR)
-      (skipPrefix dep la c (kn := kn))).trans ?_
     unfold D
     rw [add_assoc]
-    exact add_le_add (probeTimingRate_le dep la c kn pairs)
-      (add_le_add le_rfl (Pace.skipRate_le dep la c hk))
+    exact (Pace.physical_add_le dep la c hk (settledTiming_bounds dep la c hk pairs hR)
+      (skipPrefix dep la c (kn := kn))).trans (add_le_add le_rfl (add_le_add le_rfl hs))
   have hcredit : issuedCreditRate dep la c hk ≤ issuedMargin dep la c hk + D :=
     transfer_margin hd hdebit (fun _ => tsub_le_iff_right.mp le_rfl)
   have hcallback := tsub_le_iff_right.mp (margin_mem dep la c hk hR hp).1
-  rw [tsub_le_iff_right,jumpAllowance,add_comm _ (C pause),← add_assoc]
+  rw [tsub_le_iff_right,issuedAllowance,add_comm _ (C pause),← add_assoc]
   exact hcredit.trans (add_le_add hcallback le_rfl)
+
+include hR hp in
+/-- The analytic test needs only a lower bound on issued play credit. -/
+theorem margin_of_issued_credit (pairs : ℕ) :
+    issuedCreditRate dep la c hk - jumpAllowance dep la c (kn := kn) pairs pause ≤
+      margin dep la c hk :=
+  (tsub_le_tsub_left (issuedAllowance_le_jump dep la c hk pairs pause) _).trans
+    (margin_of_predictions dep la c hk hR hp pairs)
 
 include hR hp in
 /-- The coverage comparison is open. Positive savings would follow

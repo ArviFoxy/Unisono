@@ -1517,6 +1517,13 @@ or run boundaries enters this test. -/
 def skipLimit (u cap refill slots missed : K) : K :=
   sAdd (sAdd (sMax s0 cap) (sMul (sMax s0 refill) slots)) (sMul u (sMin slots missed))
 
+/-- Solve the skip limit for skips alone, using missed = silent + skipped.
+The first coefficient multiplies the silence cost of all device slots.
+The second is the additional skip cost per silent slot. Require u < 1. -/
+def refillTerms (u refill m : K) : K × K :=
+  let left := sSub s1 u
+  (sDiv (sMax s0 refill) left, sDiv (sMul m u) left)
+
 /-- Multiplier on the jump balance after b of each extra skip has
 been paid by unused frame timing. -/
 def skipMultiplier (u b : K) : K := sDiv (sSub s1 b) (sSub s1 u)
@@ -4012,6 +4019,12 @@ def commandSkip (u x y : K) (gap : Nat) : K :=
 /-- Removing a position can join two steps. Each contributes at
 most u uncharged frames to the combined advance. -/
 def erasedSkipPrice (u m : K) : K := sMul m (sAdd u u)
+
+/-- Late outputs form a prefix within each callback. Erasing several
+consecutive commands joins adjacent edges. Reserve one speed allowance
+per late slot and one extra for the first late slot of each block. -/
+def blockSkipPrice (u m late first : K) : K :=
+  sMul (sMul m u) (sAdd late first)
 
 /-- Extra price per mute beyond the command predictor. The predictor
 already charges the missed sample. -/

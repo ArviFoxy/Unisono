@@ -14,7 +14,7 @@ can release at most that much progress. This estimate needs no restriction
 on jump length, synchronization or packet delivery.
 
 Alternatively, price the jumps in the receiver's actual commands.
-Allow up to two residual fractions per command erased by the device.
+Reserve one fractional advance per late slot and one per affected callback.
 This removes the clock and per-mute allowances at the cost of an
 expectation over local position changes.
 -/
@@ -128,31 +128,38 @@ private theorem advance_nonneg (u : ℝ) (g : ℕ → Option ℝ) (k : ℕ) :
     exact le_trans (Nat.cast_nonneg _) (le_max_left ..)
   · exact le_rfl
 
-/-- While the two traces disagree, keep the unspent advance from
-the last audible position to the latest erased command. The extra u
-is available to close the next edge, even after several erasures. -/
-private def balance (u : ℝ) (f g : ℕ → Option ℝ) (k : ℕ) (b : ℝ) : Prop :=
+/-- After a late slot, keep the allowance for the closing edge even
+if both traces were silent. This pays for that edge only once. Outside
+a late prefix the two histories can instead agree exactly. -/
+private def balance (u : ℝ) (f g : ℕ → Option ℝ) (k : ℕ) (b : ℝ) (openSlot : Prop) : Prop :=
   0 ≤ b ∧ ∀ x, lastPlayed f k = some x → ∃ z, lastPlayed g k = some z ∧
-    ((z = x ∧ trailing g k = trailing f k) ∨
+    ((openSlot ∧ z = x ∧ trailing g k = trailing f k) ∨
       z - x - trailing f k + trailing g k + u ≤ b)
 
-private theorem balance_mute {k : ℕ} {b : ℝ} (h : balance u f g k b)
-    (hf : f k = none) (hg : g k = none) : balance u f g (k+1) b := by
-  refine ⟨h.1, fun x hx => ?_⟩
+private theorem balance_mute {k : ℕ} {b d : ℝ} {before after : Prop}
+    (h : balance u f g k b before) (hf : f k = none) (hg : g k = none)
+    (hd : 0 ≤ d) (keep : before → after ∨ u ≤ d) :
+    balance u f g (k+1) (b+d) after := by
+  refine ⟨add_nonneg h.1 hd, fun x hx => ?_⟩
   rw [lastPlayed_succ_none hf] at hx
   obtain ⟨z,hz,hz'⟩ := h.2 x hx
   rw [lastPlayed_succ_none hg,trailing_succ_none hf,trailing_succ_none hg]
   refine ⟨z,hz,?_⟩
-  rcases hz' with ⟨rfl,he⟩ | he
-  · exact .inl ⟨rfl,by rw [he]⟩
+  rcases hz' with ⟨ho,rfl,he⟩ | he
+  · rcases keep ho with ha | ha
+    · exact .inl ⟨ha,rfl,by rw [he]⟩
+    · right
+      rw [he]
+      linarith only [h.1,ha]
   · right
     push_cast
-    linarith only [he]
+    linarith only [he,hd]
 
-private theorem balance_erase {k : ℕ} {b y : ℝ} (hu : 0 ≤ u) (h : balance u f g k b)
-    (hf : f k = none) (hg : g k = some y) :
-    balance u f g (k+1) (b + advanceAt u g k + (u+u)) := by
-  refine ⟨add_nonneg (add_nonneg h.1 (advance_nonneg ..)) (add_nonneg hu hu), fun x hx => ?_⟩
+private theorem balance_erase {k : ℕ} {b y d : ℝ} {before after : Prop}
+    (h : balance u f g k b before) (hf : f k = none) (hg : g k = some y)
+    (hu : 0 ≤ u) (hd : 0 ≤ d) (first : before → u ≤ d) :
+    balance u f g (k+1) (b + advanceAt u g k + (u+d)) after := by
+  refine ⟨add_nonneg (add_nonneg h.1 (advance_nonneg ..)) (add_nonneg hu hd), fun x hx => ?_⟩
   rw [lastPlayed_succ_none hf] at hx
   obtain ⟨z,hz,hz'⟩ := h.2 x hx
   refine ⟨y,lastPlayed_succ_some hg,.inr ?_⟩
@@ -160,10 +167,10 @@ private theorem balance_erase {k : ℕ} {b y : ℝ} (hu : 0 ≤ u) (h : balance 
     rw [advanceAt,hz,hg]
     exact le_max_right _ _
   rw [trailing_succ_none hf,trailing_succ_some hg,Nat.cast_zero,Nat.cast_add,Nat.cast_one]
-  rcases hz' with ⟨rfl,he⟩ | he
+  rcases hz' with ⟨ho,rfl,he⟩ | he
   · rw [he] at ha
-    linarith only [h.1,ha]
-  · linarith only [hu,he,ha]
+    linarith only [h.1,ha,first ho]
+  · linarith only [hd,he,ha]
 
 private theorem whole_le {v a : ℝ} (d : ℕ) (ha : 0 ≤ a) (hv : v-d ≤ a) :
     ((⌊v⌋ - (d : ℤ)).toNat : ℝ) ≤ a := by
@@ -174,10 +181,11 @@ private theorem whole_le {v a : ℝ} (d : ℕ) (ha : 0 ≤ a) (hv : v-d ≤ a) :
   rw [Int.cast_natCast] at hi
   exact hi.trans ((sub_le_sub (Int.floor_le v) le_rfl).trans hv)
 
-private theorem balance_play {k : ℕ} {b y : ℝ} (h : balance u f g k b)
+private theorem balance_play {k : ℕ} {b y : ℝ} {before : Prop}
+    (h : balance u f g k b before)
     (hf : f k = some y) (hg : g k = some y)
     (hm : ∀ x, lastPlayed f k = some x → x < y) :
-    balance u f g (k+1) (b + advanceAt u g k - missedAt f k) := by
+    balance u f g (k+1) (b + advanceAt u g k - missedAt f k) True := by
   refine ⟨sub_nonneg.mpr ?_, fun x hx => ?_⟩
   · have hp := add_nonneg h.1 (advance_nonneg u g k)
     cases hx : lastPlayed f k with
@@ -192,26 +200,28 @@ private theorem balance_play {k : ℕ} {b y : ℝ} (h : balance u f g k b)
       obtain ⟨z,hz,hz'⟩ := h.2 x hx
       have ha : advanceAt u g k = commandSkip u z y (trailing g k) := by rw [advanceAt,hz,hg]
       rw [ha,commandSkip_eq] at hp ⊢
-      rcases hz' with ⟨rfl,he⟩ | he
+      rcases hz' with ⟨_,rfl,he⟩ | he
       · rw [he]
         exact (le_max_left ..).trans (le_add_of_nonneg_left h.1)
       · have hq := le_max_right ((⌊y-z-1⌋ - (trailing g k : ℤ)).toNat : ℝ)
           (y-z-1-trailing g k-u)
         exact whole_le _ hp (by linarith only [he,hq])
   · rw [lastPlayed_succ_some hf] at hx
-    exact ⟨y,lastPlayed_succ_some hg,.inl ⟨Option.some.inj hx,
+    exact ⟨y,lastPlayed_succ_some hg,.inl ⟨trivial,Option.some.inj hx,
       (trailing_succ_some hg).trans (trailing_succ_some hf).symm⟩⟩
 
-/-- Any pattern of late callbacks, including partial blocks. The two
-fractions paid per erased command suffice on every prefix. -/
-theorem skips_le_advances (hu : 0 ≤ u) (late : ℕ → Bool)
+/-- A late run of length n joins at most n+1 edges. The supplied
+markers may overcount starts, including across callback boundaries.
+The inequality holds even if some late slots had no command. -/
+theorem skips_le_edges (hu : 0 ≤ u) (late first : ℕ → Bool)
+    (hs : ∀ k, late k → (k = 0 ∨ late (k-1) ≠ true) → first k)
     (hf : ∀ k, f k = if late k then none else g k)
     (hm : ∀ ⦃i k x y⦄, i < k → f i = some x → f k = some y → x < y) (n : ℕ) :
-    Gap.skips n f ≤ advances u g n + (u+u) *
-      Gap.occurrences n (fun k => (g k).isSome && late k) := by
-  let credit (k : ℕ) := advances u g k + (u+u) *
-    Gap.occurrences k (fun i => (g i).isSome && late i) - Gap.skips k f
-  suffices balance u f g n (credit n) from sub_nonneg.mp this.1
+    Gap.skips n f ≤ advances u g n + u *
+      (Gap.occurrences n late + Gap.occurrences n (fun k => late k && first k)) := by
+  let credit (k : ℕ) := advances u g k + u *
+    (Gap.occurrences k late + Gap.occurrences k (fun i => late i && first i)) - Gap.skips k f
+  suffices balance u f g n (credit n) (n = 0 ∨ late (n-1) ≠ true) from sub_nonneg.mp this.1
   induction n with
   | zero =>
     simp only [credit,advances,Gap.occurrences,Gap.skips,range_zero,sum_empty,
@@ -219,27 +229,53 @@ theorem skips_le_advances (hu : 0 ≤ u) (late : ℕ → Bool)
     exact ⟨le_rfl,fun _ h => by cases h⟩
   | succ k ih =>
     have he : credit (k+1) = credit k + advanceAt u g k +
-        (if (g k).isSome && late k then u+u else 0) -
+        (if late k then u + (if first k then u else 0) else 0) -
         (if (f k).isSome then (missedAt f k : ℝ) else 0) := by
-      simp only [credit,advances,Gap.occurrences,Gap.skips,sum_range_succ,mul_add,mul_ite,mul_one,mul_zero]
-      ring
+      simp only [credit,advances,Gap.occurrences,Gap.skips,sum_range_succ]
+      by_cases hl : late k = true
+      · by_cases hb : first k = true <;> simp [hl,hb] <;> ring
+      · simp [hl]; ring
     rw [he]
-    cases hg : g k with
-    | none =>
-      have ha : f k = none := by simp [hf k,hg]
-      have hz : advanceAt u g k = 0 := by unfold advanceAt; rw [hg]; cases lastPlayed g k <;> rfl
-      simpa [ha,hz] using balance_mute ih ha hg
-    | some y =>
-      cases hl : late k with
-      | true =>
-        have ha : f k = none := by simp [hf k,hl]
-        simpa [ha] using balance_erase hu ih ha hg
-      | false =>
-        have ha : f k = some y := by simp [hf k,hl,hg]
+    have hz (hg : g k = none) : advanceAt u g k = 0 := by
+      unfold advanceAt; rw [hg]; cases lastPlayed g k <;> rfl
+    cases hl : late k with
+    | true =>
+      have ha : f k = none := by simp [hf k,hl]
+      have hd : 0 ≤ (if first k then u else 0) := ite_nonneg hu le_rfl
+      simp only [ha,Option.isSome_none,Bool.false_eq_true,↓reduceIte,sub_zero]
+      cases hg : g k with
+      | none =>
+        rw [hz hg,add_zero]
+        exact balance_mute ih ha hg (add_nonneg hu hd) (fun _ => .inr (le_add_of_nonneg_right hd))
+      | some y =>
+        exact balance_erase ih ha hg hu hd (fun h => by rw [ite_eq_left (hs k hl h)])
+    | false =>
+      have ha : f k = g k := by simp [hf k,hl]
+      simp only [Nat.succ_ne_zero,Nat.add_sub_cancel,hl,Bool.false_eq_true,↓reduceIte,add_zero]
+      cases hg : g k with
+      | none =>
+        have hn := ha.trans hg
+        simpa [hn,hz hg] using (balance_mute (after := True) ih hn hg
+          (le_refl (0:ℝ)) (fun _ => .inl trivial))
+      | some y =>
+        have hp := ha.trans hg
         have hh (x : ℝ) (hx : lastPlayed f k = some x) : x < y := by
           obtain ⟨ht,hx'⟩ := lastPlayed_some hx
-          exact hm (by omega) hx' ha
-        simpa [ha] using balance_play ih ha hg hh
+          exact hm (by omega) hx' hp
+        simpa [hp] using balance_play ih hp hg hh
+
+/-- Any pattern of late callbacks, including partial blocks. Charging
+both ends of each erased command is useful on an observed trace. -/
+theorem skips_le_advances (hu : 0 ≤ u) (late : ℕ → Bool)
+    (hf : ∀ k, f k = if late k then none else g k)
+    (hm : ∀ ⦃i k x y⦄, i < k → f i = some x → f k = some y → x < y) (n : ℕ) :
+    Gap.skips n f ≤ advances u g n + (u+u) *
+      Gap.occurrences n (fun k => (g k).isSome && late k) := by
+  let erased k := (g k).isSome && late k
+  have he (k) : f k = if erased k then none else g k := by
+    rw [hf k]; cases h : g k <;> simp [erased,h]
+  simpa only [Bool.and_self,mul_add,add_mul,erased] using
+    skips_le_edges hu erased erased (fun _ h _ => h) he hm n
 
 end Issued
 
@@ -382,22 +418,85 @@ theorem skipPrefix_le_advances (t : Time) (p : UnifiedSpace H R) :
   simp only [Callback.erased,commandState,Bool.and_eq_true,late]
   split <;> simp [*]
 
-/-- The device part of the skip price is independent of the prediction
-error and vanishes with the speed bound. The advance rate remains open. -/
+local notation "edge" => ENNReal.ofReal (M * u)
+
+/-- Correction for joining advances at the device. The counts
+come from the output clock and are independent of the choice of
+accounting horizon for command predictions. -/
+def edgePrefix (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  edge * (callbackValue dep {c with missed := 1} t p + Callback.lateBlocks dep t p)
+
+def edgeBudget (a : Fin R → ℝ) : ℝ≥0∞ :=
+  ENNReal.ofReal (blockSkipPrice u M (Callback.erasureLimit dep a) (Callback.blockLimit dep a))
+
+/-- Per prefix, count each late output and each affected callback
+once, even for partial blocks. The input commands still determine
+all the advances on the right hand side. -/
+theorem skipPrefix_le_blocks (t : Time) (p : UnifiedSpace H R) :
+    skipPrefix dep la c (kn := kn) t p ≤ advancePrefix dep la c hk t p +
+      edgePrefix dep c (kn := kn) t p := by
+  rw [skipPrefix,advancePrefix,edgePrefix,callbackValue,Callback.lateBlocks,← mul_add,
+    mul_left_comm edge,← mul_add,← sum_add_distrib,mul_sum _ _ edge,← sum_add_distrib]
+  refine mul_le_mul_right (sum_le_sum fun i _ => ?_) _
+  let late := callbackClosed ((W p).speaker i)
+  let first (k : ℕ) := k % (AlgConfig.ofDeployment dep).outBlock i == 0
+  have hb := skips_le_edges hk.speedBound_nonneg late first (Callback.closed_start dep i p)
+    (commandPosition_played dep la c hk p i)
+    (fun {_ _ _ _} => unifiedTightSolution_plays_strictMono dep la c kn
+      hk.speedBound_nonneg hk.speedBound_lt_one (W p) la i) (K p i t)
+  refine (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_left hb c.missed.coe_nonneg)).trans ?_
+  rw [mul_add,← mul_assoc,Gap.optimum,NNReal.coe_one,one_mul]
+  exact ENNReal.ofReal_add_le.trans (add_le_add le_rfl (by
+    rw [ENNReal.ofReal_mul (mul_nonneg c.missed.coe_nonneg hk.speedBound_nonneg)]
+    exact mul_le_mul_right ENNReal.ofReal_add_le _))
+
+include hk in
+omit [Fintype H] in
+theorem edge_rate (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i)) :
+    longRun (fun t => ∫⁻ p, edgePrefix dep c (kn := kn) t p ∂unifiedMeasure) ≤
+      edgeBudget dep c (kn := kn) a := by
+  unfold edgePrefix
+  obtain ⟨hf,hle⟩ := Callback.blockLimit_bounds dep ha
+  change _ ≤ ENNReal.ofReal ((M * u) * (Callback.erasureLimit dep a + Callback.blockLimit dep a))
+  rw [ENNReal.ofReal_mul (mul_nonneg c.missed.coe_nonneg hk.speedBound_nonneg),
+    ENNReal.ofReal_add (hf.trans hle) hf]
+  simp_rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    lintegral_add_left (measurable_callbackValue dep {c with missed := 1} _)]
+  refine (longRun_const_mul_le ENNReal.ofReal_ne_top _).trans (mul_le_mul_right
+    ((longRun_add_le _ _).trans (add_le_add ?_ (Callback.lateBlocks_rate dep c hR ha))) _)
+  exact Callback.callbackValue_rate dep {c with missed := 1} hR ha
+
+/-- Price device erasures after grouping the edges in each callback.
+The advance rate is still the expectation of the issued commands. -/
 def positionBudget (a : Fin R → ℝ) : ℝ≥0∞ :=
-  advanceRate dep la c hk + B * ENNReal.ofReal (Callback.erasureLimit dep a)
+  advanceRate dep la c hk + edgeBudget dep c (kn := kn) a
+
+/-- The grouped allowance never exceeds the separate per-command
+erasure bound. Both estimates use the same forecast of advances. -/
+theorem positionBudget_le {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i)) :
+    positionBudget dep la c hk a ≤
+      advanceRate dep la c hk + B * ENNReal.ofReal (Callback.erasureLimit dep a) := by
+  refine add_le_add le_rfl ?_
+  rw [← ENNReal.ofReal_mul (show 0 ≤ erasedSkipPrice u M from
+    mul_nonneg c.missed.coe_nonneg (add_nonneg hk.speedBound_nonneg hk.speedBound_nonneg))]
+  unfold edgeBudget
+  refine ENNReal.ofReal_le_ofReal ?_
+  let e := Callback.erasureLimit dep a
+  change M * u * (e + Callback.blockLimit dep a) ≤ M * (u+u) * e
+  rw [mul_add M,add_mul,← mul_add]
+  exact mul_le_mul_of_nonneg_left (add_le_add le_rfl (Callback.blockLimit_bounds dep ha).2)
+    (mul_nonneg c.missed.coe_nonneg hk.speedBound_nonneg)
 
 theorem skipRate_le_positions (hR : 0 < R) {a : Fin R → ℝ}
     (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i)) :
     longRun (fun t => ∫⁻ p, skipPrefix dep la c (kn := kn) t p ∂unifiedMeasure) ≤
       positionBudget dep la c hk a := by
-  have he := (longRun_const_mul_le (ENNReal.ofReal_ne_top (r := erasedSkipPrice u M)) _).trans
-    (mul_le_mul_right (Callback.erasure_rate dep la c hk ha hR) _)
-  refine le_trans ?_ ((longRun_add_le _ _).trans (add_le_add le_rfl he))
+  refine le_trans ?_ ((longRun_add_le _ _).trans (add_le_add le_rfl (edge_rate dep c hk hR ha)))
   refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
-    ((lintegral_mono (skipPrefix_le_advances dep la c hk t)).trans_eq ?_) _)
-  rw [lintegral_add_left (measurable_advancePrefix dep la c hk t),
-    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+    ((lintegral_mono (skipPrefix_le_blocks dep la c hk t)).trans_eq ?_) _)
+  rw [lintegral_add_left (measurable_advancePrefix dep la c hk t)]
 
 end Requests
 
@@ -418,7 +517,7 @@ variable (kn) in
 def skipBudget : ℝ≥0∞ :=
   ENNReal.ofReal D + ENNReal.ofReal q * muteRate dep la c kn
 
-private theorem mutes_eq (t : Time) (p : UnifiedSpace H R) :
+theorem mutes_eq (t : Time) (p : UnifiedSpace H R) :
     mutes dep la c kn t p =
     (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal (Gap.mutes (K p r t) (F p r)) := by
   rw [mutes,World.accruedOutputs_eq_sum _ _ (fun r => exists_out_ge dep p r t)]

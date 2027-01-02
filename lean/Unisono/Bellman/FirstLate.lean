@@ -669,6 +669,122 @@ theorem erasure_rate (hR : 0 < R) :
   simpa only [creditLimit,erasureLimit,NNReal.coe_one,ENNReal.coe_one,one_mul] using
     price_erasures dep la c hk ha {c with missed := 1} hR
 
+omit [Fintype H] in
+/-- A new late prefix can start only at the first output of its block.
+All earlier slots of the block have an earlier deadline at the same
+request. This includes equality at the device deadline. -/
+theorem closed_start (p : UnifiedSpace H R) (k : ℕ)
+    (h : callbackClosed (device p) k)
+    (hp : k = 0 ∨ callbackClosed (device p) (k-1) ≠ true) : k % B == 0 := by
+  have hb : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
+  let b := k / B
+  let j := k % B
+  have hj : j < B := Nat.mod_lt k hb
+  have he : b*B+j = k := Nat.div_add_mod' k B
+  apply beq_iff_eq.mpr
+  change j = 0
+  by_contra hn
+  have he' : b*B+(j-1) = k-1 := by omega
+  rw [callbackClosed,decide_eq_true_eq,← he,block_index dep r p b j hj] at h
+  refine (hp.resolve_left (by omega)) ?_
+  rw [callbackClosed,decide_eq_true_eq,← he',block_index dep r p b (j-1) (by omega)]
+  exact ((device p).out_strictMono.monotone (by omega)).trans h
+
+/-- Count the first late slot at most once per block, even when
+the command stream itself is silent. -/
+def lateBlocks (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  invR * ∑ i, ENNReal.ofReal (Gap.occurrences (speakerSampleCount dep p i t)
+    (fun k => callbackClosed ((W p).speaker i) k &&
+      k % (AlgConfig.ofDeployment dep).outBlock i == 0))
+
+def blockLimit (a : Fin R → ℝ) : ℝ :=
+  speakerMean fun i => Deadline.limit dep i (a i)
+
+omit [Fintype H] [DecidableEq H] in
+/-- The first deadline is the zeroth summand of the slot allowance.
+A block with one output has no shared edge to refund. -/
+theorem blockLimit_bounds (hp : ∀ i, a i ∈
+    Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i)) :
+    0 ≤ blockLimit dep a ∧ blockLimit dep a ≤ erasureLimit dep a := by
+  unfold blockLimit erasureLimit speakerMean
+  rw [foldl_sum_finRange,foldl_sum_finRange]
+  refine ⟨div_nonneg (sum_nonneg fun i _ => Deadline.limit_nonneg dep i (hp i)) (Nat.cast_nonneg R),
+    div_le_div_of_nonneg_right (sum_le_sum fun i _ => ?_) (Nat.cast_nonneg R)⟩
+  let bs := (AlgConfig.ofDeployment dep).outBlock i
+  have hb : 0 < bs := by unfold bs; rw [outBlock_eq]; exact dep.devBlockSize_pos _
+  change _ ≤ 1 * lateSlotLimit dep.rate (dep.speakerLead i) bs (a i)
+  rw [one_mul,slotLimit_eq]
+  refine le_trans ?_ (single_le_sum (fun j _ => slotRate_nonneg dep i (hp i) j)
+    (mem_range.mpr hb))
+  simp only [Deadline.limit,Nat.cast_zero,zero_div,add_zero,outBlock_eq,le_refl]
+
+omit [Fintype H] in
+private theorem first_prefix (t : Time) (p : UnifiedSpace H R) :
+    ENNReal.ofReal (Gap.occurrences (speakerSampleCount dep p r t)
+      (fun k => callbackClosed (device p) k && k % B == 0)) ≤
+    (∑ b ∈ range (horiz r t), (Deadline.closed dep r b).indicator (fun _ => (1 : ℝ≥0∞)) p) +
+      speakerSampleCount dep p r 0 := by
+  let n := horiz r t
+  let I := speakerSampleCount dep p r 0
+  let x k : ℝ≥0∞ := if callbackClosed (device p) k && k % B == 0 then 1 else 0
+  have hb : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
+  have hn : sampleBudget dep t ≤ n * B := by
+    rw [outBlock_eq]
+    exact count_cover (dep.devBlockSize_pos _) _
+  have hK : speakerSampleCount dep p r t ≤ n*B+I :=
+    (speaker_count_le_budget dep p r t).trans ((Nat.add_comm ..).le.trans (Nat.add_le_add_right hn _))
+  rw [Gap.occurrences,ENNReal.ofReal_sum_of_nonneg (fun _ _ => by split <;> norm_num)]
+  simp only [apply_ite ENNReal.ofReal,ENNReal.ofReal_one,ENNReal.ofReal_zero]
+  refine (sum_le_sum_of_subset (f := x) (range_mono hK)).trans ?_
+  rw [sum_range_add,sum_blocks]
+  refine add_le_add (sum_le_sum fun b _ => ?_) ?_
+  · rw [sum_eq_single_of_mem 0 (mem_range.mpr hb)]
+    · unfold x
+      split
+      next h =>
+        have h0 := (Bool.and_eq_true_iff.mp h).1
+        rw [callbackClosed,block_index dep r p b 0 hb,decide_eq_true_eq,add_zero,outBlock_eq] at h0
+        rw [Set.indicator_of_mem (show p ∈ Deadline.closed dep r b from h0)]
+      · exact zero_le
+    · intro j hj hz
+      have hm : (b*B+j) % B = j := by
+        rw [add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt (mem_range.mp hj)]
+      simp [x,hm,hz]
+  · exact (sum_le_sum (g := fun _ => (1 : ℝ≥0∞)) fun i _ => by
+      unfold x; split <;> simp).trans_eq (by simp [I])
+
+omit [Fintype H] in
+include c in
+theorem lateBlocks_rate (hR : 0 < R)
+    (hp : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i)) :
+    longRun (fun t => ∫⁻ p, lateBlocks dep t p ∂unifiedMeasure) ≤
+      ENNReal.ofReal (blockLimit dep a) := by
+  let w := {c with missed := 1}
+  let f (i : Fin R) (t : Time) := ∑ b ∈ range (horiz i t), unifiedMeasure (Deadline.closed dep i b)
+  refine le_trans (b := longRun (fun t => invR * ∑ i, f i t)) ?_
+    (longRun_speakerMean hR (fun i => Deadline.limit_nonneg dep i (hp i))
+      (fun i => Deadline.closed_rate dep i (hp i)))
+  refine drop_constant (preCaptureMean_ne_top dep w) fun t => ?_
+  let count (i : Fin R) (p : UnifiedSpace H R) :=
+    ∑ b ∈ range (horiz i t), (Deadline.closed dep i b).indicator (fun _ => (1 : ℝ≥0∞)) p
+  have hm (i) : Measurable (count i) := Finset.measurable_sum _ fun b _ =>
+    measurable_const.indicator (Deadline.measurable_closed dep i b)
+  have h (p : UnifiedSpace H R) : lateBlocks dep t p ≤
+      invR * ∑ i, count i p + preCaptureCost dep w p := by
+    rw [preCaptureCost,World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p 0)]
+    simp only [w,ENNReal.coe_one,one_mul,sum_const,card_range,nsmul_eq_mul,mul_one,
+      ← mul_add,← sum_add_distrib]
+    exact mul_le_mul_right (sum_le_sum fun i _ => first_prefix dep i t p) _
+  refine (lintegral_mono h).trans_eq ?_
+  rw [lintegral_add_right _ (measurable_preCaptureCost dep _),
+    lintegral_const_mul _ (Finset.measurable_sum univ fun i _ => hm i),
+    lintegral_finsetSum _ fun i _ => hm i]
+  refine congrArg (· + _) (congrArg (invR * ·) (sum_congr rfl fun i _ => ?_))
+  unfold count f
+  rw [lintegral_finsetSum _ fun b _ => measurable_const.indicator (Deadline.measurable_closed dep i b)]
+  exact sum_congr rfl fun b _ => by
+    rw [lintegral_indicator (Deadline.measurable_closed dep i b),setLIntegral_const,one_mul]
+
 def issued (t : Time) : ℝ≥0∞ :=
   ∫⁻ p, issuedCredit dep la c hk t p ∂unifiedMeasure
 

@@ -403,8 +403,8 @@ theorem missed_le (pairs : ℕ) :
     Pace.missedRate dep la c kn ≤ c.missed * withheld pairs + jump + late :=
   (missedRate_le_predictions dep la c hk hR hp).trans
     (add_le_add (add_le_add
-      (mul_le_mul_right (prediction_le dep τs cuts hcut hc hR la c hk hb pairs) _) (min_le_right ..))
-      le_rfl)
+      (mul_le_mul_right (prediction_le dep τs cuts hcut hc hR la c hk hb pairs) _)
+      (predictedSkips_le_jump dep la c hk a)) le_rfl)
 
 omit hcut hc hb in
 private theorem controller_le_withheld (pairs : ℕ) {q : ℝ≥0∞}
@@ -413,7 +413,7 @@ private theorem controller_le_withheld (pairs : ℕ) {q : ℝ≥0∞}
       networkAllowance dep la c hk pairs a + q := by
   have hm : Pace.missedRate dep la c kn ≤ q + jump + late :=
     (missedRate_le_predictions dep la c hk hR hp).trans
-      (add_le_add (add_le_add hq (min_le_right ..)) le_rfl)
+      (add_le_add (add_le_add hq (predictedSkips_le_jump dep la c hk a)) le_rfl)
   refine (Pace.controller_le dep la c hk (settledTiming_bounds dep la c hk pairs hR)).trans ?_
   refine (add_le_add le_rfl (add_le_add le_rfl hm)).trans_eq ?_
   unfold networkAllowance
