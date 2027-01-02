@@ -560,8 +560,10 @@ theorem exposureTest_spec {a : ℕ} (ha : a ≤ trials) :
   raiseTest_spec _ _ _ _ (coverSlope_bound
     (f := fun j => intervalRisk count trials z j k mac trim) (le_max_right _ _) ha)
 
-private theorem line_base (hm : m ≤ trials) : (L₀).base = risk m k :=
-  max_eq_left ((interval_le trials z count k mac trim 0).trans (risk_anti z count k mac hm))
+private theorem line_base (hm : m ≤ trials) : (L₀).base = risk m k := by
+  dsimp only [exposureLineFor]
+  rw [ite_eq_left hm]
+  exact max_eq_left ((interval_le trials z count k mac trim 0).trans (risk_anti z count k mac hm))
 
 /-- The old unit charge after N−m+1 touches also dominates every
 row of the new table, hence bounds its slope. -/
@@ -1499,7 +1501,12 @@ between link directions, overlapping windows or shifted clocks. -/
 theorem combinedPaid_rate (hr : j₀ ≠ i₀) (hd : 0 ≤ d) (hz : 0 ≤ z) (pairs : ℕ) :
     let leg := meanPrice dep la c kn screen d B pairs
     Charge dep (combinedPaid dep la c kn r τ screen mac trim d B z m k) (combinedShare (slots d) leg line) := by
-  have hb : 0 ≤ (line).base := le_max_of_le_left (risk_nonneg z (slots d) m k mac)
+  have hb : 0 ≤ (line).base := by
+    dsimp only [exposureLineFor]
+    apply le_max_of_le_left
+    split
+    · exact risk_nonneg z (slots d) m k mac
+    · exact le_rfl
   have hs : 0 ≤ (line).slope := coverSlope_nonneg _ _ _
   have hc : Charge dep (fun _ _ => 1) 1 := by
     simpa only [ENNReal.ofReal_one] using (Charge.const (dep := dep) zero_le_one)
@@ -1618,7 +1625,7 @@ private theorem exposure_split {d : ℝ} (cut z : ℝ) (m k : ℕ) (hf : Fits tp
       · exact le_add_right (le_add_right (le_add_left hv))
       rw [add_assoc]
       exact le_add_left (remaining_split dep la c kn hk r τ screen mac trim m k p n h.1
-        (le_min (le_of_not_gt hd) hs) hf (admissionFailure.outage dep la c p r h.2) (lt_of_not_ge hv))
+        (le_min (le_of_not_gt hd) hs) hf h.2 (lt_of_not_ge hv))
     exact zero_le
 
 variable (budgets : Fin R → ProbeHistory) (τs δ cut z β : Fin R → ℝ) (m k : Fin R → ℕ)

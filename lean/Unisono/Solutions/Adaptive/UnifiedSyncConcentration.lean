@@ -2025,6 +2025,64 @@ theorem edgeOff_le_of_active_sumFB [pop : WorldPrior ℝ] [TimingSupport pop] (d
   · linarith only [hB, (abs_le.mp hb).1, (abs_le.mp hsl_mul).2]
   · linarith only [hF, (abs_le.mp hf).2, (abs_le.mp hsl_mul).1]
 
+/-- Both directional minima are witnessed and pass the age checks
+at the time the edge is published. -/
+def FreshHalf [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
+    (knobs : TightKnobs ℝ) (peer : H) (now : ℝ) (hw : HalfSyncWin ℝ) : Prop :=
+  GoodHalfWin dep p knobs peer hw ∧ hw.hasObs = true
+    ∧ hw.tMinF ≤ now ∧ now - hw.tMinF ≤ (3 / 2) * knobs.syncWin
+    ∧ hw.tMinB ≤ now ∧ now - hw.tMinB ≤ (3 / 2) * knobs.syncWin
+
+theorem freshHalf_of_check [pop : WorldPrior ℝ] [TimingSupport pop]
+    {dep : Deployment H R} {p : UnifiedSpace H R} {knobs : TightKnobs ℝ}
+    {peer : H} {now : ℝ} {w : HalfSyncWin ℝ} (hg : GoodHalfWin dep p knobs peer w)
+    (h : (w.hasObs && AlgScalar.le w.tMinF now &&
+      AlgScalar.le (sSub now w.tMinF) (sMul (sQ 3 2) knobs.syncWin) &&
+      AlgScalar.le w.tMinB now &&
+      AlgScalar.le (sSub now w.tMinB) (sMul (sQ 3 2) knobs.syncWin)) = true) :
+    FreshHalf dep p knobs peer now w := by
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨⟨⟨⟨ho,hF⟩,hf⟩,hB⟩,hb⟩ := h
+  have age (t : ℝ) (ht : AlgScalar.le (sSub now t) (sMul (sQ 3 2) knobs.syncWin) = true) :
+      now - t ≤ (3 / 2) * knobs.syncWin := by
+    have he : now - t ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin := of_decide_eq_true ht
+    exact sub_le_iff_le_add.mpr (by norm_num at he; exact he)
+  exact ⟨hg,ho,of_decide_eq_true hF,age _ hf,of_decide_eq_true hB,age _ hb⟩
+
+/-- The minimum in each direction retains its own witness. The
+round-trip minimum can come from a third exchange. -/
+theorem FreshHalf.combine [pop : WorldPrior ℝ] [TimingSupport pop]
+    {dep : Deployment H R} {p : UnifiedSpace H R} {knobs : TightKnobs ℝ}
+    {peer : H} {now : ℝ} {a b : HalfSyncWin ℝ}
+    (ha : FreshHalf dep p knobs peer now a) (hb : FreshHalf dep p knobs peer now b) :
+    FreshHalf dep p knobs peer now (a.combine b) := by
+  obtain ⟨ga,oa,af,af',ab,ab'⟩ := ha
+  obtain ⟨gb,ob,bf,bf',bb,bb'⟩ := hb
+  obtain ⟨sa,ra,fa,ba⟩ := ga oa
+  obtain ⟨sb,_,fb,bb₁⟩ := gb ob
+  refine ⟨?_,rfl,?_,?_,?_,?_⟩
+  · intro _
+    refine ⟨le_min ((add_le_add (min_le_left _ _) (min_le_left _ _)).trans sa)
+      ((add_le_add (min_le_right _ _) (min_le_right _ _)).trans sb),
+      (min_le_left _ _).trans ra,?_,?_⟩
+    · dsimp only [HalfSyncWin.combine]
+      split_ifs with h
+      · have hle : b.minF ≤ a.minF := (of_decide_eq_true h).le
+        rw [show sMin a.minF b.minF = b.minF from min_eq_right hle]
+        exact fb
+      · have hle : a.minF ≤ b.minF := not_lt.mp fun h' => h (decide_eq_true h')
+        rw [show sMin a.minF b.minF = a.minF from min_eq_left hle]
+        exact fa
+    · dsimp only [HalfSyncWin.combine]
+      split_ifs with h
+      · have hle : b.minB ≤ a.minB := (of_decide_eq_true h).le
+        rw [show sMin a.minB b.minB = b.minB from min_eq_right hle]
+        exact bb₁
+      · have hle : a.minB ≤ b.minB := not_lt.mp fun h' => h (decide_eq_true h')
+        rw [show sMin a.minB b.minB = a.minB from min_eq_left hle]
+        exact ba
+  all_goals dsimp only [HalfSyncWin.combine]; split <;> assumption
+
 private theorem goodEdgeEst_of_triple [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     (knobs : TightKnobs ℝ) (hfloor : 0 ≤ knobs.rttFloor) (slopeCap : ℝ) (hcap : 0 ≤ slopeCap) (peer : H)
     {now : ℝ} {tNow : Time}
@@ -2044,7 +2102,8 @@ private theorem goodEdgeEst_of_triple [pop : WorldPrior ℝ] [TimingSupport pop]
     let c1Fresh := c1.hasObs
       && AlgScalar.le c1.tMinF now && AlgScalar.le (sSub now c1.tMinF) ageCap
       && AlgScalar.le c1.tMinB now && AlgScalar.le (sSub now c1.tMinB) ageCap
-    let active := if useP12 then p1 else if c1Fresh then c1 else freshW
+    let active := if p1Fresh then (if c1Fresh then p1.combine c1 else p1)
+      else if c1Fresh then c1 else freshW
     let older := if useP12 then p2 else if p1Fresh then p1 else HalfSyncWin.empty
     let offCur := sMul (sQ 1 2) (sSub active.minF active.minB)
     let tCur := sMul (sQ 1 2) (sAdd active.tMinF active.tMinB)
@@ -2059,45 +2118,17 @@ private theorem goodEdgeEst_of_triple [pop : WorldPrior ℝ] [TimingSupport pop]
     GoodEdgeEst dep p knobs slopeCap peer
       ⟨sAdd offCur (sMul slope (sSub now tCur)), slope, now, sMax knobs.rttFloor active.minRtt⟩ := by
   intro ageCap p1Fresh useP12 c1Fresh active older offCur tCur slope
-  have hact_props : GoodHalfWin dep p knobs peer active ∧ active.hasObs = true
-      ∧ active.tMinF ≤ now ∧ now - active.tMinF ≤ (3 / 2) * knobs.syncWin
-      ∧ active.tMinB ≤ now ∧ now - active.tMinB ≤ (3 / 2) * knobs.syncWin := by
+  have hact_props : FreshHalf dep p knobs peer now active := by
     dsimp only [active]
-    by_cases hu : useP12 = true
-    · simp only [hu, ↓reduceIte]
-      dsimp only [useP12, p1Fresh] at hu
-      simp only [Bool.and_eq_true] at hu
-      obtain ⟨⟨⟨⟨⟨hobs, hf1⟩, hf2⟩, hb1⟩, hb2⟩, _⟩ := hu
-      have hf1' : p1.tMinF ≤ now := of_decide_eq_true hf1
-      have hb1' : p1.tMinB ≤ now := of_decide_eq_true hb1
-      have hf2' : now - p1.tMinF ≤ (3 / 2) * knobs.syncWin := by
-        have h : now - p1.tMinF ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin :=
-          of_decide_eq_true hf2
-        linarith
-      have hb2' : now - p1.tMinB ≤ (3 / 2) * knobs.syncWin := by
-        have h : now - p1.tMinB ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin :=
-          of_decide_eq_true hb2
-        linarith
-      exact ⟨hp1g, hobs, hf1', hf2', hb1', hb2'⟩
-    · simp only [Bool.eq_false_iff.mpr hu, Bool.false_eq_true, ↓reduceIte]
-      by_cases hc1f : c1Fresh = true
-      · simp only [hc1f, ↓reduceIte]
-        dsimp only [c1Fresh] at hc1f
-        simp only [Bool.and_eq_true] at hc1f
-        obtain ⟨⟨⟨⟨hobs, hf1⟩, hf2⟩, hb1⟩, hb2⟩ := hc1f
-        have hf1' : c1.tMinF ≤ now := of_decide_eq_true hf1
-        have hb1' : c1.tMinB ≤ now := of_decide_eq_true hb1
-        have hf2' : now - c1.tMinF ≤ (3 / 2) * knobs.syncWin := by
-          have h : now - c1.tMinF ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin :=
-            of_decide_eq_true hf2
-          linarith
-        have hb2' : now - c1.tMinB ≤ (3 / 2) * knobs.syncWin := by
-          have h : now - c1.tMinB ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin :=
-            of_decide_eq_true hb2
-          linarith
-        exact ⟨hc1g, hobs, hf1', hf2', hb1', hb2'⟩
-      · simp only [Bool.eq_false_iff.mpr hc1f, Bool.false_eq_true, ↓reduceIte]
-        exact ⟨hfg, hfobs, hff1, hff2, hfb1, hfb2⟩
+    split
+    · next hp =>
+      have h₁ : FreshHalf dep p knobs peer now p1 := freshHalf_of_check hp1g hp
+      split
+      · next hc => exact h₁.combine (freshHalf_of_check hc1g hc)
+      · exact h₁
+    · split
+      · next hc => exact freshHalf_of_check hc1g hc
+      · exact ⟨hfg,hfobs,hff1,hff2,hfb1,hfb2⟩
   obtain ⟨hga, haobs, hf1, hf2, hb1, hb2⟩ := hact_props
   have hsl : |slope| ≤ slopeCap := by
     dsimp only [slope]

@@ -92,10 +92,8 @@ local notation "d" => q.deadline
 local notation "horizon" => latest cfg tp q.shift q.margin
 local notation "window" => ProbeHistory.playback (horizon) q.width
 local notation "testSpan" => playbackWindow tp q.width
-local notation "lookback" => (1/2 * kn.syncWin + testSpan)
 local notation "purpose" => ProbeUse.bounded (window)
 local notation "cost" => exchangePrice tp d
-local notation "back" => span tp + kn.syncWin
 local notation "test" j:max => q.budget j
 local notation "gateAt" j:max => InterfaceBudget.gate (BeaconBudget.toInterfaceBudget (test j))
 
@@ -124,7 +122,7 @@ private theorem reference_window {i : ℕ} (hr : dep.host r ≠ dep.sender)
     (hs : (tightHostStateAt dep la c kn (W p) la (dep.host r) a.m).sync = some info)
     (ha : |rs (((W p).speaker r).out a.k) - info.refTime| ≤ age)
     (ht : ((W p).speaker r).asked a.b < ((W p).speaker r).out a.k) :
-    searchLeft dep la c kn r (purpose) (rs (cap i)) ≤ info.refTime - F - lookback ∧
+    searchLeft dep la c kn r (purpose) (rs (cap i)) ≤ info.refTime - F - testSpan ∧
     info.refTime ≤ searchRight dep la c kn r (purpose) (rs (cap i)) := by
   obtain ⟨hl,hu⟩ := shift_bounds dep p i q.shift
   constructor
@@ -136,8 +134,8 @@ private theorem reference_window {i : ℕ} (hr : dep.host r ≠ dep.sender)
       (div_nonneg (Real.exp_pos maxClockLogRate).le dep.rate_pos.le)
     have hn := (abs_nonneg _).trans ha
     simp only [searchLeft,span_eq]
-    change max (rs (cap i) - E * (E / dep.rate) - age - (3/2 * kn.syncWin + F))
-      (rs (cap i) - (3/2 * kn.syncWin + F)) ≤ info.refTime - F - (1/2 * kn.syncWin + testSpan)
+    change max (rs (cap i) - E * (E / dep.rate) - age - (kn.syncWin + F))
+      (rs (cap i) - (kn.syncWin + F)) ≤ info.refTime - F - testSpan
     exact max_le (by linarith only [hp,hn,hl,hx,h₀,(abs_le.mp ha).2])
       (by linarith only [hl,hx,h₀,(abs_le.mp ha).2])
   have ht' : (S).eventTime (W p) la a.m = ((W p).speaker r).asked a.b := by
@@ -162,40 +160,25 @@ private theorem reference_window {i : ℕ} (hr : dep.host r ≠ dep.sender)
   linarith only [href,hd,hu]
 
 include hk in
-/-- The rightmost interval in the active half is protected. An
-initial state lacking any older reply is charged only once. -/
+/-- A timely exchange in each possible final interval controls the
+clock price from the very first valid edge. -/
 private theorem price_at_reference {i : ℕ} {ref : ℝ}
-    (hl : searchLeft dep la c kn r (purpose) (rs (cap i)) ≤ ref - F - lookback)
+    (hl : searchLeft dep la c kn r (purpose) (rs (cap i)) ≤ ref - F - testSpan)
     (hu : ref ≤ searchRight dep la c kn r (purpose) (rs (cap i)))
-    (hfirst : ¬ firstWindow dep la c kn r (back) p i)
     (h : ¬ TooSlow dep la c kn p r (purpose) (cost) i) :
     price dep la c kn p r ref ≤ cost := by
-  have good (l : ℝ) (ha : ref - F - lookback ≤ l) (hb : l + testSpan ≤ ref) :
+  have good (l : ℝ) (ha : ref - F - testSpan ≤ l) (hb : l + testSpan ≤ ref) :
       timely dep la c kn p r (cost) l testSpan := by
     by_contra hn
     exact h ⟨l,hl.trans ha,hb.trans hu,hn⟩
-  refine price_le dep la c p r
-    ⟨price_nonnegative dep la c hk q.deadline_pos.le,.inr (.inr ⟨?_,q.width,good⟩)⟩
-  have hv : ref - F - lookback + testSpan ≤ ref := by
-    linarith only [hk.syncWin_pos,tightParams_fenceAge_pos dep la c hk]
-  obtain ⟨x,hx,_,hx',_⟩ := good _ le_rfl hv
-  by_contra he
-  have hcap : ref ≤ rs (cap i) + kn.syncWin :=
-    (hu.trans (min_le_right ..)).trans (add_le_add le_rfl (min_le_left ..))
-  refine hfirst ⟨⟨x,hx,hx'.trans_le (hv.trans hcap)⟩,?_⟩
-  rintro ⟨y,hy,hy'⟩
-  refine he ⟨y,hy,hy'.trans_le ?_⟩
-  have ha : rs (cap i) - span tp ≤ ref - F - lookback := (le_max_right ..).trans hl
-  have hpos : 0 < lookback := (replyLookback_pos tp hk.syncWin_pos).trans_le
-    (add_le_add le_rfl (le_max_left ..))
-  linarith only [ha,hpos]
+  exact price_le dep la c p r
+    ⟨price_nonnegative dep la c hk q.deadline_pos.le,.inr (.inr ⟨q.width,good⟩)⟩
 
 /-- Only a missing interval ending by the latest sender reference
 can affect the price. A larger reading error is paid separately in
 `shiftedPayment`, before this history is used. -/
 def initialGap (p : U) (n : ℕ) : ℝ≥0∞ :=
-  firstCost dep la c kn r (back) p n +
-    (startup dep la c kn r p n + admissionOutage dep la c kn r d p n (purpose))
+  startup dep la c kn r p n + admissionOutage dep la c kn r d p n (purpose)
 
 include hk in
 private theorem width_on_time [Fintype H] (i : ℕ)
@@ -214,18 +197,15 @@ private theorem width_on_time [Fintype H] (i : ℕ)
   obtain ⟨hl,hu⟩ := reference_window dep la c hk q p r hr a hb hsy hage ht
   unfold endpoint
   rw [hsy,Option.elim_some]
-  refine radius_mono dep la c r (price_at_reference dep la c hk q p r hl hu ?_ ?_)
-  · intro h
-    rw [initialGap,firstCost,ite_eq_left h] at hg
-    exact hg.not_ge (le_add_right le_rfl)
+  refine radius_mono dep la c r (price_at_reference dep la c hk q p r hl hu ?_)
   intro h
   have hp : prefixEnd dep la c kn p r < cap i := by
     by_contra! he
     rw [initialGap,startup,ite_eq_left he] at hg
-    exact hg.not_ge (le_add_left (le_add_right le_rfl))
+    exact hg.not_ge (le_add_right le_rfl)
   have ho := outage_of_slow dep la c hk p r hr q.fits hp h
   rw [initialGap,admissionOutage,ite_eq_left ⟨hr,ho⟩] at hg
-  exact hg.not_ge (le_add_left (le_add_left le_rfl))
+  exact hg.not_ge (le_add_left le_rfl)
 
 end Alignment
 
@@ -379,29 +359,18 @@ private theorem settle (j : Fin R) (last : Bool) (p : U) (n : ℕ)
   exact unpaidJitter_le_joint dep la c kn hk j q.deadline_pos (q.jitter_nonneg j)
     (q.packet_nonneg j) (gateAt j) (window) (q.intercept j) (q.quiet j) (test j) p n hs
 
-private theorem first_charge (j : Fin R) :
-    PrefixCharge dep (firstCost dep la c kn j (back)) 0 := by
-  let L := E * (kn.syncWin + (back)) + E / dep.rate
-  refine ⟨le_rfl,fun _ _ => ENNReal.ofReal L,fun _ => measurable_const,
-    fun t p => first_accrued dep la c kn p j (back) t,?_⟩
-  simp only [lintegral_const,measure_univ,mul_one]
-  simpa only [zero_mul,zero_add] using longRun_ofReal_linear_add_const_le 0 L
-
 include hk in
 private theorem shifted_gap_rate [Fintype H] (j : Fin R) (last : Bool) :
     PrefixCharge dep (shiftedGap dep la c q j last)
       (shiftedRoute dep la c q pairs j last + delayAt dep la c q pairs j) := by
-  have hi := first_charge dep la c (kn := kn) j
   have hr := PrefixCharge.ofCharge (settled_rate dep la c hk q pairs j last)
   have hd := windowDelay_charge dep la c kn hk (fun _ => d) (fun r => gateAt r) q.packet q.jitter
     (fun _ => q.deadline_pos) q.jitter_nonneg q.packet_nonneg pairs q.budget j
-  have h := hi.add (hr.add hd)
-  rw [zero_add] at h
-  refine h.mono fun p n => ?_
+  refine (hr.add hd).mono fun p n => ?_
   unfold shiftedGap
   split
   · exact zero_le
-  next ht => exact add_le_add le_rfl (settle dep la c hk q j last p n ht)
+  next ht => exact settle dep la c hk q j last p n ht
 
 include hk in
 /-- Retain a measurable upper bound at every horizon for each

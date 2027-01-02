@@ -6,7 +6,7 @@ public import Unisono.Bellman.RequestBuffer
 # From failed probe exchanges to missed output samples
 
 A valid pong advances the sender's estimate timestamp even when
-completed windows rotate. A timely reply in every open probe interval
+windows rotate. One timely reply just before handover
 controls the sender's actual RTT gate, and hence the header on a
 timely audio packet. Charge an unconfirmed request to its own capture
 frame. This avoids multiplying the probe failure probability by the
@@ -177,7 +177,6 @@ variable [Fintype H]
 local notation "bStep" => handoverStep dep la c hk p
 local notation "hand" b:max => CaptureDevice.handed (World.source (W)) b
 local notation "now" b:max => rs (hand b)
-local notation "SWin" => kn.syncWin
 
 omit support [Fintype H] in
 private theorem levels_after (q : AlgConfig H R ℝ) (params : DerivedParams ℝ)
@@ -207,54 +206,28 @@ private theorem header_state (hR : 0 < R) (b : ℕ) (h : min kn.maxReplyLag kn.m
   rw [hc]
   exact h
 
-/-- After an older reply, one window plus the recent probe interval
-suffices for admission. Both admission tests use the same edge,
-even if it was replaced after the last timely observation. -/
+/-- A single timely reply in the most recent probe interval is
+enough for the handover header, including across rotations. -/
 theorem ready_of_recent (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
-    (hold : ∃ x, ProbeGrid.observed dep la c kn p r x ∧ x.1 < now b - 3/2*SWin)
-    (hs : ∀ l, now b - ProbeGrid.headerLookback tp ≤ l → l + ProbeGrid.probeWindow tp ≤ now b →
-      (∀ x, ProbeGrid.observed dep la c kn p r x → x.1 < now b → x.1 ≤ l + ProbeGrid.replyLookback tp) →
-      ProbeGrid.timely dep la c kn p r d l) :
+    (hs : ProbeGrid.timely dep la c kn p r d (now b - ProbeGrid.probeWindow tp)) :
     (header dep la c hk p r b).ready = true := by
   simp only [ProbeGrid.admits,Bool.and_eq_true] at had
   obtain ⟨⟨⟨hc,hw⟩,hf⟩,hd⟩ := had
   have hw' : ProbeGrid.probeWindow tp ≤ (tp).fenceAge := of_decide_eq_true hw
-  have hl : now b - ProbeGrid.headerLookback tp ≤ now b - ProbeGrid.probeWindow tp := by
-    change now b - (SWin + ProbeGrid.probeWindow tp) ≤ _
-    linarith only [hk.syncWin_pos]
-  have hwide : ProbeGrid.probeWindow tp ≤ 1/2 * kn.syncWin :=
-    ProbeGrid.probeWindow_le_half tp hk.syncWin_pos
-  have hlook : ProbeGrid.replyLookback tp = 1/2 * kn.syncWin + ProbeGrid.probeWindow tp := rfl
-  obtain ⟨k,t,a,x,y,z,hv,h₁,h₂,_⟩ := ProbeGrid.witness dep la c p r
-    (start := now b - ProbeGrid.probeWindow tp) le_rfl
-    (b := now b) (sub_add_cancel _ _).le le_rfl
-    (fun l hl' hu => hs l (hl.trans hl') hu
-      (fun _ _ ht => by linarith only [ht,hl',hlook,hk.syncWin_pos]))
+  obtain ⟨x,⟨k,t,u,v,y,z,hv,hx,hrtt⟩,h₁,h₂,hprice⟩ := hs
+  rw [hx] at h₁ h₂
+  rw [sub_add_cancel] at h₂
+  rw [hrtt] at hprice
   have htime := (handover_facts dep la c hk p b).1
   have hlt : k < bStep b := hv.step_lt_of_read_lt (by rw [htime]; exact h₂)
   obtain ⟨e,he,he₁,he₂⟩ := latest dep la c p r hv hlt
   rw [htime] at he₂
   have hlast : now b - e.refTime ≤ ProbeGrid.probeWindow tp := by linarith only [h₁,he₁]
   have hage := hlast.trans hw'
-  have hstart : now b - ProbeGrid.headerLookback tp ≤ e.refTime - ProbeGrid.replyLookback tp := by
-    change now b - (SWin + ProbeGrid.probeWindow tp) ≤ _
-    linarith only [hlast,hwide,hlook]
-  obtain ⟨u,hu,hu'⟩ := hold
-  have hhalf : now b - e.refTime ≤ 1/2 * SWin :=
-    hlast.trans (ProbeGrid.probeWindow_le_half tp hk.syncWin_pos)
-  have hcov := (tightSyncWinInv_run dep la c hk p la (bStep b)).edges_cov _ _ he
-  have hr := ProbeGrid.edgeRadius_le_of_timely dep la c hk p r hcov he₂ hage
-    (le_of_lt (of_decide_eq_true hd)) (of_decide_eq_true hf) le_rfl
-    ⟨u,hu,by linarith only [hu',hhalf]⟩ (by
-      intro l hl' hu''
-      refine hs l (hstart.trans hl') hu'' ?_
-      rintro v ⟨k',t',_,_,_,_,hv',hx,_⟩ ht
-      rw [hx] at ht ⊢
-      have hlt' : k' < bStep b := hv'.step_lt_of_read_lt (by rw [htime]; exact ht)
-      obtain ⟨e',he',hle,_⟩ := latest dep la c p r hv' hlt'
-      rw [he] at he'
-      cases Option.some.inj he'
-      linarith only [hle,hl'])
+  have inv := tightSyncWinInv_run dep la c hk p la (bStep b)
+  have hr := ProbeGrid.edgeRadius_le_of_timely dep la c hk p r
+    (inv.edges_cov _ _ he).2 (inv.peerSync_cov _) hv hlt he₂ hage
+    (le_of_lt (of_decide_eq_true hd)) (of_decide_eq_true hf) h₁ hprice
   obtain ⟨hs₁,hs₂⟩ := header_state dep la c hk p (Nat.zero_lt_of_lt r.isLt) b (of_decide_eq_true hc)
   unfold header syncInfoFor
   dsimp only
@@ -270,17 +243,9 @@ theorem ready_of_timely (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
   have hw : ProbeGrid.probeWindow tp ≤ (tp).fenceAge := by
     simp only [ProbeGrid.admits,Bool.and_eq_true] at had
     exact of_decide_eq_true had.1.1.2
-  refine ready_of_recent dep la c hk p r b had ?_ ?_
-  · have h : now b - ProbeGrid.span tp + ProbeGrid.probeWindow tp ≤ now b - 3/2*SWin := by
-      rw [ProbeGrid.span_eq]
-      change now b - (3/2 * SWin + (tp).fenceAge) + _ ≤ _
-      linarith only [hw]
-    obtain ⟨x,hx,_,hu,_⟩ := hs _ le_rfl (h.trans (by linarith only [hk.syncWin_pos]))
-    exact ⟨x,hx,hu.trans_le h⟩
-  · intro l hl hu _
-    have h : ProbeGrid.headerLookback tp ≤ ProbeGrid.span tp :=
-      ProbeGrid.headerLookback_le_span tp hk.syncWin_pos hw
-    exact hs l ((sub_le_sub_left h _).trans hl) hu
+  exact ready_of_recent dep la c hk p r b had
+    (hs _ (sub_le_sub_left (ProbeGrid.headerLookback_le_span tp hk.syncWin_pos hw) _)
+      (sub_add_cancel ..).le)
 
 /-- Native replay uses precisely this price on the recorded finite
 list. Dropping a valid observation can only lose the certificate. -/
@@ -396,33 +361,19 @@ private theorem fault_of_unconfirmed (hc : ProbeContract dep la c kn r τ start 
         (div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le)) hf.le) hrt.le)) hf.le
   have hnE := mul_nonneg (Real.exp_pos maxClockLogRate).le
     (div_nonneg (Real.exp_pos maxClockLogRate).le dep.rate_pos.le)
-  have hist : ∀ l, rs (hand b) - ProbeGrid.headerLookback tp ≤ l →
-      l + ProbeGrid.probeWindow tp ≤ rs (hand b) →
-      (∀ x, ProbeGrid.observed dep la c kn p r x → x.1 < rs (hand b) → x.1 ≤ l + ProbeGrid.replyLookback tp) →
-      ProbeGrid.timely dep la c kn p r price l := by
-    intro l hl' hu' last
+  have hist : ProbeGrid.timely dep la c kn p r price (rs (hand b) - ProbeGrid.probeWindow tp) := by
     simp only [ProbeGrid.admits,Bool.and_eq_true] at hready
-    have hq : ProbeGrid.headerLookback tp ≤ ProbeGrid.span tp :=
-      ProbeGrid.headerLookback_le_span tp hk.syncWin_pos (of_decide_eq_true hready.1.1.2)
-    have hleft := (sub_le_sub hlo hq).trans hl'
+    have hq := ProbeGrid.headerLookback_le_span tp hk.syncWin_pos (of_decide_eq_true hready.1.1.2)
+    have hleft := sub_le_sub hlo hq
     by_contra hfail
     have hh : rs (hand b) ≤ ProbeGrid.searchRight dep la c kn r (.handover τ) (rs (cap n)) :=
       le_min (by linarith only [hhi]) (sub_le_iff_le_add'.mp (le_min hwin hhand))
-    refine hs (.inr ⟨l,max_le (max_le ?_ hleft) ((sub_le_sub_right hlo _).trans hl'),
-      hu'.trans hh,hfail,hlo.trans hh,fun x hx ht => last x hx (ht.trans_le hlo)⟩)
-    linarith only [hleft,hnA,hnE]
-  refine hn (.inr ⟨b,le_rfl,ht,ready_of_recent dep la c hk p r b hready ?_ hist,
+    refine hs ⟨rs (hand b) - ProbeGrid.headerLookback tp,
+      max_le (max_le ?_ hleft) (sub_le_sub_right hlo _),?_,hfail⟩
+    · linarith only [hleft,hnA,hnE]
+    · exact (sub_add_cancel ..).le.trans hh
+  exact hn (.inr ⟨b,le_rfl,ht,ready_of_recent dep la c hk p r b hready hist,
     by simpa only [Nat.sub_self] using hw⟩)
-  by_contra hnew
-  have hq : ProbeGrid.probeWindow tp ≤ ProbeGrid.headerLookback tp :=
-    le_add_of_nonneg_left hk.syncWin_pos.le
-  have hlook : ProbeGrid.replyLookback tp = 1/2 * kn.syncWin + ProbeGrid.probeWindow tp := rfl
-  obtain ⟨x,hx,_,hu',_⟩ := hist _ (sub_le_sub_left hq _) (sub_add_cancel ..).le
-    (fun x _ h => by linarith only [h,hlook,hk.syncWin_pos])
-  rw [sub_add_cancel] at hu'
-  refine hs (.inl ⟨⟨x,hx,hu'.trans_le (sub_le_iff_le_add'.mp hwin)⟩,?_⟩)
-  rintro ⟨y,hy,hy'⟩
-  exact hnew ⟨y,hy,hy'.trans_le (sub_le_sub_right hlo _)⟩
 
 omit [Fintype H] in
 private theorem frame_duration (i : ℕ) :

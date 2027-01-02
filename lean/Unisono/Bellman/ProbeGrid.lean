@@ -6,9 +6,9 @@ public import Unisono.Solutions.Adaptive.UnifiedTightSyncWin
 /-!
 # Bounding the sender's clock estimate by valid probe arrivals
 
-One timely observation in every open probe interval suffices for
-the sender's actual clock update. The interval fits inside the half
-covered by the active minima. The finite replay uses cells half as long.
+One timely observation in the final probe interval suffices for
+admission. For playback the endpoint may vary with the selected
+packet. The finite replay uses cells half as long as the interval.
 The probability bound charges a missing interval, so a single empty cell need not
 count as a probe outage. Neither bound assumes independence from
 window rotation or playback selection.
@@ -52,29 +52,15 @@ theorem playbackWindow_le_half (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin
   rw [show q.knobs.syncWin / (1+1) = 1/2 * q.knobs.syncWin by ring]
   exact max_le (probeWindow_le_half q hw) (min_le_left ..)
 
-/-- The rightmost probe interval in the selected half starts at
-most this far before the latest valid update. -/
-def replyLookback (q : DerivedParams ℝ) : ℝ :=
-  1/2 * q.knobs.syncWin + probeWindow q
-
-theorem replyLookback_pos (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin) :
-    0 < replyLookback q := by
-  have hp := maxPongAge_le q
-  rw [maxPongAge_eq] at hp
-  unfold replyLookback
-  linarith only [hw,hp]
-
 theorem step_eq (q : DerivedParams ℝ) : step q = probeWindow q / 2 := by
   change probeWindow q / (1+1) = _
   rw [one_add_one_eq_two]
 
-theorem span_eq (q : DerivedParams ℝ) : span q = 3/2 * q.knobs.syncWin + q.fenceAge := by
-  change q.knobs.syncWin + q.knobs.syncWin / (1+1) + q.fenceAge = _
-  ring
+theorem span_eq (q : DerivedParams ℝ) : span q = q.knobs.syncWin + q.fenceAge := rfl
 
 theorem headerLookback_le_span (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin)
     (hf : probeWindow q ≤ q.fenceAge) : headerLookback q ≤ span q := by
-  change q.knobs.syncWin + probeWindow q ≤ span q
+  change probeWindow q ≤ span q
   rw [span_eq]
   linarith only [hw,hf]
 
@@ -301,10 +287,8 @@ theorem timely_of_cells {ref d : ℝ}
 variable (kn) in
 def supports (ref d : ℝ) : Prop :=
   0 ≤ d ∧ (B ≤ d ∨ timelyThroughout dep la c kn p r ref d ∨
-    ((∃ x, observed dep la c kn p r x ∧ x.1 < ref - F - kn.syncWin) ∧
-      ∃ w : ℝ, let width := playbackWindow tp w
-        ∀ l, ref - F - (1/2 * kn.syncWin + width) ≤ l → l + width ≤ ref →
-          timely dep la c kn p r d l width))
+    ∃ w : ℝ, let width := playbackWindow tp w
+      ∀ l, ref - F - width ≤ l → l + width ≤ ref → timely dep la c kn p r d l width)
 
 variable (kn) in
 /-- The best price supported by the entire trace. Any subset of the
@@ -344,53 +328,29 @@ theorem short_of_allowance (ref : ℝ) (xs : List (ℝ × ℝ))
   obtain ⟨x,hx,hl,hr,hu⟩ := winning ((max_bounds tp ref xs).2 i hi) hd
   exact ⟨x,hv x hx,hl,hr,hu⟩
 
-theorem witness {ref start a b d : ℝ} (ha : start ≤ a)
-    (hq : a + probeWindow tp ≤ b) (hb : b ≤ ref)
-    (hd : ∀ l, start ≤ l → l + probeWindow tp ≤ ref → timely dep la c kn p r d l) :
-    ∃ k t u v y z, ValidPongAt dep la c kn p la (dep.host r) k t u v y z ∧
-      a < rs t ∧ rs t < b ∧ ((rh v - rs u) + (rs z - rh y)) / 2 + s * F ≤ d := by
-  obtain ⟨x,⟨k,t,u,v,y,z,hv,hx,hr⟩,h₁,h₂,h₃⟩ := hd a ha (hq.trans hb)
-  rw [hx] at h₁ h₂
-  rw [hr] at h₃
-  exact ⟨k,t,u,v,y,z,hv,h₁,h₂.trans_le hq,h₃⟩
-
 include hk in
-/-- Prior to admission, cover the minimum RTT actually used by the
-sender. An offset bound alone would only control the sum of directional
-minima, which can come from two different exchanges. -/
-theorem edgeRadius_le_of_timely {ref start d : ℝ} {e : AlgEdgeEst ℝ}
-    (he : EdgeWinCov dep la c kn p la (dep.host r) e) (ht : e.refTime ≤ ref)
-    (ha : ref - e.refTime ≤ F) (hd : d ≤ B) (hf : floorPrice tp ≤ B)
-    (hw : start ≤ e.refTime - replyLookback tp)
-    (hold : ∃ x, observed dep la c kn p r x ∧ x.1 < e.refTime - kn.syncWin)
-    (hs : ∀ l, start ≤ l → l + probeWindow tp ≤ ref → timely dep la c kn p r d l) :
+/-- A recent valid reply bounds the sender's actual admission
+radius, even if slower replies arrived in the meantime. -/
+theorem edgeRadius_le_of_timely {ref d : ℝ} {e : AlgEdgeEst ℝ} {ps : PeerSyncState ℝ}
+    {n k : ℕ} {t u v y z : Time} (he : StoredRtt kn ps e)
+    (hcov : PeerSyncCov dep la c kn p la (dep.host r) n ps)
+    (hv : ValidPongAt dep la c kn p la (dep.host r) k t u v y z) (hkn : k < n)
+    (ht : e.refTime ≤ ref) (ha : ref - e.refTime ≤ F) (hd : d ≤ B) (hf : floorPrice tp ≤ B)
+    (hl : ref - probeWindow tp < rs t)
+    (hprice : ((rh v - rs u) + (rs z - rh y)) / 2 + s * F ≤ d) :
     edgeRadius tp e ref ≤ B := by
-  obtain ⟨_,_,_,_,_,_,h⟩ := he
-  rcases h with ⟨a,hl,hu,h⟩ | h
-  · let right := a + 1/2 * kn.syncWin
-    have hq : a ≤ right - probeWindow tp :=
-      le_sub_iff_add_le.mpr (add_le_add le_rfl (probeWindow_le_half tp hk.syncWin_pos))
-    have hb : start ≤ right - probeWindow tp := by
-      change start ≤ e.refTime - (1/2 * kn.syncWin + probeWindow tp) at hw
-      unfold right
-      linarith only [hw,hl]
-    obtain ⟨k,t,u,v,y,z,hp,h₁,h₂,hprice⟩ :=
-      witness dep la c p r hb (sub_add_cancel ..).le (hu.trans ht) hs
-    have h₁' := hq.trans_lt h₁
-    have hm := (h k k t u v y z t u v y z hp hp h₁' h₂ h₁' h₂).2
-    have hcap := tightParams_syncSlopeCap_nonneg dep la c hk
-    have hmove : |clampSymK s e.slope * (ref-e.refTime)| ≤ s * F := by
-      rw [abs_mul,abs_of_nonneg (sub_nonneg.mpr ht)]
-      exact mul_le_mul (clampSymK_abs_le hcap _) ha (sub_nonneg.mpr ht) hcap
-    change ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * e.minRtt + |clampSymK s e.slope * (ref-e.refTime)| ≤ B
-    change kn.rttFloor / (1+1) + s * F ≤ B at hf
-    norm_num at hf hmove ⊢
-    rcases le_max_iff.mp hm with hm | hm
-    · linarith only [hm,hmove,hf]
-    · linarith only [hm,hmove,hprice,hd]
-  obtain ⟨x,⟨k,t,u,v,y,z,hv,hx,_⟩,hl⟩ := hold
-  rw [hx] at hl
-  exact (hl.not_ge (h k t u v y z hv)).elim
+  have hm := he.le_of_recent hcov hv hkn
+    (lt_of_le_of_lt (sub_le_sub ht (probeWindow_le_half tp hk.syncWin_pos)) hl)
+  have hcap := tightParams_syncSlopeCap_nonneg dep la c hk
+  have hmove : |clampSymK s e.slope * (ref-e.refTime)| ≤ s * F := by
+    rw [abs_mul,abs_of_nonneg (sub_nonneg.mpr ht)]
+    exact mul_le_mul (clampSymK_abs_le hcap _) ha (sub_nonneg.mpr ht) hcap
+  change ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * e.minRtt + |clampSymK s e.slope * (ref-e.refTime)| ≤ B
+  change kn.rttFloor / (1+1) + s * F ≤ B at hf
+  norm_num at hf hmove ⊢
+  rcases le_max_iff.mp hm with hm | hm
+  · linarith only [hm,hmove,hf]
+  · linarith only [hm,hmove,hprice,hd]
 
 local notation "rate" => hostPairClockRate dep p (dep.host r)
 local notation "extra" => rate * ((3 / 2) * kn.syncWin + F) + (3 / 2) * s * kn.syncWin
@@ -405,11 +365,8 @@ theorem offset_le (info : AlgSyncInfo R ℝ) (h : SyncInfoWinCov dep la c kn p l
   obtain ⟨_,_,ti,te,hi,he,ha,x,hx,hoff,hcase⟩ := h hr
   have ht' : ti = t := ((W).clock dep.sender).strictMono.injective (hi.trans ht.symm)
   subst ti
-  have aux : info.refTime - span tp ≤ rs te - 3/2 * kn.syncWin := by
-    rw [span_eq,← ht]
-    change rs t - (3/2 * kn.syncWin + F) ≤ _
-    linarith only [ha]
   have he' := he.trans_eq ht
+  have hbase : info.refTime - F ≤ rs te := by rw [← ht]; linarith only [ha]
   rw [← sub_le_iff_le_add, le_sub_iff_add_le]
   refine le_csInf ⟨B,(tightParams_syncBudget_pos dep la c hk).le,Or.inl le_rfl⟩ ?_
   intro d hd
@@ -417,26 +374,20 @@ theorem offset_le (info : AlgSyncInfo R ℝ) (h : SyncInfoWinCov dep la c kn p l
     linarith only [hoff,hmin]
   rcases hd.2 with hd | hd
   · exact (min_le_left ..).trans hd
-  obtain ⟨a,hlo,hold,hhi,h⟩ := hcase
-  let right := a + 1/2 * kn.syncWin
-  have inside {w : ℝ} (hw : w ≤ 1/2 * kn.syncWin) : a ≤ right - w :=
-    le_sub_iff_add_le.mpr (add_le_add le_rfl hw)
-  have ends (w : ℝ) : right - w + w ≤ info.refTime :=
-    (sub_add_cancel ..).le.trans (hhi.trans he')
-  obtain ⟨w,hw,ht'⟩ : ∃ w, a ≤ right - w ∧ timely dep la c kn p r d (right - w) w := by
-    rcases hd with hd | ⟨⟨x,⟨k,tm,u,v,y,z,hv,heq,_⟩,hx⟩,width,hd⟩
-    · have hw := inside (probeWindow_le_half tp hk.syncWin_pos)
-      exact ⟨_,hw,hd _ ((aux.trans hlo).trans hw) (ends _)⟩
-    rw [heq,← ht] at hx
-    have hl := hold ⟨k,tm,u,v,y,z,hv,by linarith only [hx,ha]⟩
-    refine ⟨_,inside (playbackWindow_le_half tp hk.syncWin_pos width),hd _ ?_ (ends _)⟩
-    dsimp only [right]
-    linarith only [hl,ha,ht]
+  have ends (w : ℝ) : rs te - w + w ≤ info.refTime := (sub_add_cancel ..).le.trans he'
+  obtain ⟨w,hw,ht'⟩ : ∃ w, w ≤ 1/2 * kn.syncWin ∧ timely dep la c kn p r d (rs te - w) w := by
+    rcases hd with hd | ⟨width,hd⟩
+    · have hw : probeWindow tp ≤ 1/2 * kn.syncWin := probeWindow_le_half tp hk.syncWin_pos
+      refine ⟨_,hw,hd _ ?_ (ends _)⟩
+      change info.refTime - (kn.syncWin + F) ≤ rs te - probeWindow tp
+      linarith only [hbase,hw,hk.syncWin_pos]
+    exact ⟨_,playbackWindow_le_half tp hk.syncWin_pos width,hd _ (sub_le_sub_right hbase _) (ends _)⟩
   obtain ⟨x',⟨k,tm,u,v,y,z,hp,heq,heq'⟩,hl,hu,hb⟩ := ht'
   rw [heq] at hl hu
   rw [sub_add_cancel] at hu
   rw [heq'] at hb
-  have hq := h k k tm u v y z tm u v y z hp hp (hw.trans_lt hl) hu (hw.trans_lt hl) hu
+  have hl' := (sub_le_sub_left hw (rs te)).trans_lt hl
+  have hq := hcase k k tm u v y z tm u v y z hp hp hl' hu hl' hu
   exact (min_le_right ..).trans (by linarith only [hq,hb])
 
 local notation "stateAt" m:max => tightHostStateAt dep la c kn (W) la (dep.host r) m

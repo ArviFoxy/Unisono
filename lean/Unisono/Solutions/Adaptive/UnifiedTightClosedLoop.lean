@@ -1340,11 +1340,13 @@ private theorem updatePeerSync_rtt_floor (dep : Deployment H R) (p : UnifiedSpac
     rw [he] at h2; dsimp only at h2
     injection h2 with heq; rw [← heq]; dsimp only
     refine le_trans ?_ (le_max_right knobs.rttFloor _)
-    split_ifs with h1 h2'
+    split_ifs with h1 h2' h3
+    · simp only [Bool.and_eq_true] at h1 h2'
+      exact le_min (hstep_triple.2.1 h1.1.1.1.1) (hstep_triple.2.2 h2'.1.1.1.1)
     · simp only [Bool.and_eq_true] at h1
-      exact hstep_triple.2.1 h1.1.1.1.1.1
-    · simp only [Bool.and_eq_true] at h2'
-      exact hstep_triple.2.2 h2'.1.1.1.1
+      exact hstep_triple.2.1 h1.1.1.1.1
+    · simp only [Bool.and_eq_true] at h3
+      exact hstep_triple.2.2 h3.1.1.1.1
     · exact hfresh_ok
 
 private theorem tightRttFloorInv_of_states_eq (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)

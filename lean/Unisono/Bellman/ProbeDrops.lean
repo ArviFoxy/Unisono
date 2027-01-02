@@ -710,7 +710,7 @@ local notation "V" => E * kn.syncWin
 omit pop support [DecidableEq H] in
 include hk in
 theorem span_nonneg : 0 ≤ span tp :=
-  add_nonneg (add_nonneg hk.syncWin_pos.le (div_nonneg hk.syncWin_pos.le (add_nonneg zero_le_one zero_le_one)))
+  add_nonneg hk.syncWin_pos.le
     (tightParams_fenceAge_pos dep la c hk).le
 
 omit pop support [DecidableEq H] in

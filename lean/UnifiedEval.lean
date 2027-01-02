@@ -5051,6 +5051,9 @@ structure AdmissionAudit where
   total : Nat := 0
   eligible : Nat := 0
   declined : Nat := 0
+  longPath : Nat := 0
+  largestDeclinedBase : Float := 0
+  largestDeclinedRadius : Float := 0
   positive : Nat := 0
   regret : Float := 0
   dependent : Float := 0
@@ -5091,6 +5094,10 @@ private def AdmissionAudit.addOffer (a : AdmissionAudit) (count : Nat) (rate : F
         (max (joint - cost - cross) (gap - (joint - cost))))
       eligible := a.eligible + 1
       declined := a.declined + (!ready).toNat
+      longPath := a.longPath +
+        (!ready && decide (baseRttCeiling p.syncBudget p.knobs.maxReplyLag < baseRtt)).toNat
+      largestDeclinedBase := max a.largestDeclinedBase (if ready then 0 else baseRtt)
+      largestDeclinedRadius := max a.largestDeclinedRadius (if ready then 0 else x)
       positive := a.positive + (decide (0 < cost)).toNat
       regret := a.regret + cost
       largest := max a.largest cost
@@ -6252,11 +6259,11 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     "the sender reply raises the lower edge and the receiver ping lowers the upper edge"
   let replies := (List.range 13).map fun j => (j.toFloat, 1.0)
   let last := (13.0, 3.0)
-  check (ProbeGrid.cells probe == 14 && ProbeGrid.step probe == 1 &&
+  check (ProbeGrid.cells probe == 10 && ProbeGrid.step probe == 1 &&
     close (ProbeGrid.allowance probe 14 (last :: replies)) 2 &&
     close (ProbeGrid.allowance probe 14 ((13.5,1) :: last :: replies)) 1 &&
     close (ProbeGrid.allowance probe 14 ((14,1) :: (12.75,1) :: replies)) 6 &&
-    close (ProbeGrid.allowance probe 14 (last :: replies.drop 1)) 6 &&
+    close (ProbeGrid.allowance probe 14 (last :: replies.drop 5)) 6 &&
     close (ProbeGrid.allowance probe 14 ((13,20) :: replies)) 6 &&
     ProbeGrid.radius {cfg with host := fun _ => cfg.sender} probe 0 6 == 0)
     "a late or absent pong leaves the cell uncovered and the slope uses the entire fence"
@@ -6284,7 +6291,7 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let window (life : Float) := ProbeGrid.probeWindow {probe with fenceAge := life}
   check (ProbeGrid.maxPongAge probe == 2 && window 1 == 2 && window 3 == 3 &&
       window 5 == 4 && ProbeGrid.step {probe with fenceAge := 3} == 1.5 &&
-      ProbeGrid.span {probe with fenceAge := 3} == 15)
+      ProbeGrid.span {probe with fenceAge := 3} == 11)
     "distinguish the per-pong age check from the interval supporting the stored estimate"
   let fenced := {probe with fenceAge := 3}
   check (ProbeGrid.playbackWindow fenced 1 == 3 && ProbeGrid.playbackWindow fenced 3.5 == 3.5 &&
@@ -6301,10 +6308,16 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let valid (e : AlgEdgeEst Float) (t : Float) :=
     let st : AlgState (Fin 3) 2 Float := { AlgState.init 0 with levels := [(0,0)], edges := [(1,e)] }
     (syncInfoFor clock st 1 t).ready
-  check (fresh.2.any (fun e => e.minRtt == 1.25 && valid e 17.5 && !valid e 17.75) &&
+  check (fresh.2.any (fun e => e.minRtt == 0.25 && valid e 17.5 && !valid e 17.75) &&
       later.2.any (fun e => e.minRtt == 0.25) && later.1.cur.winStart == 15.5 &&
       (put older 15.5 2.25).2.isNone && (put older 15.5 2).2.isSome)
-    "a long gap can retain the previous half, then the first pong of the new half supplies the minimum"
+    "even after a gap a timely pong lowers the published RTT immediately without extending the age fence"
+  let crossed := updatePeerSync clock.knobs 0 5.25 4 5 5 5.25
+    (updatePeerSync clock.knobs 0 1.25 0 0.125 0.125 1.25 .empty).1
+  check (crossed.2.any (fun e => e.minRtt == 1.25 && close e.off (-0.0625)) &&
+      crossed.1.prev1.minB == 1.125 && crossed.1.cur.minF == 1 &&
+      (put crossed.1 9.5 1.5).2.any (fun e => e.minRtt == 1.25))
+    "combine forward and reverse minima across a rotation without recycling them into the next half"
   -- The same half-second reply can appear to outrun the sender.
   -- Keep the directional readings intact and floor the published RTT.
   let observe (stamp : Float) := updatePeerSync admission.knobs admission.syncSlopeCap
@@ -6647,6 +6660,12 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
         (min 1 (slots.toFloat * (2*chance) / (ProbeGrid.attempts test 0 + 1).toFloat)) &&
       ProbeGrid.selectedRisk slots limit 1 1 == 1)
     "double both outage lengths at fixed load to halve new inputs, and count both links on one grid"
+  let n := ProbeGrid.attempts test 0
+  let risk (a : Nat) := ProbeGrid.intervalRisk slots n limit a 0 none (some 0)
+  let line := ProbeGrid.exposureLineFor n limit slots (n+1) 0 none (some 0)
+  check (close line.base (risk 0) && (List.range (n+1)).all fun a =>
+    risk a ≤ line.cost a || close (risk a) (line.cost a))
+    "the price starting at the unobstructed interval must cover every queue count"
   let (medium,events) := ProbeGrid.mediumMoments pi gate 6
   let (rf,bursts) : Float × Float := ProbeGrid.channelMoments
   let charge (w x y : Float) := fast^2 * (x + y*(fast*w+2*γ))
@@ -6668,18 +6687,17 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       close rotated.1 (rotated.2 * population.channelStorm.second) &&
       !close rotated.2 (bursts*2))
     "both legs use one shared channel window and a gated medium window per sending host"
-  -- With eight seconds of history per window, a timely observation
-  -- in the last two seconds covers the age of the chosen edge. The
-  -- completed half or a gap before rotation needs one more window.
+  -- The last two seconds cover all the required observations in
+  -- the eight-second window. A second half cannot delay an update.
   let ahead := fast * (fast + slow + 1)
   let header := ProbeGrid.headerSlots source test 0 1
-  check (close (ProbeGrid.headerLookback test) 10 &&
+  check (close (ProbeGrid.headerLookback test) 2 &&
       close (ProbeGrid.headerAhead source test 1) ahead &&
       close (ProbeGrid.headerAhead source test 8) 8 &&
-      (header-1).toFloat * width ≤ 10 + ahead && 10 + ahead < header.toFloat * width &&
+      (header-1).toFloat * width ≤ 2 + ahead && 2 + ahead < header.toFloat * width &&
       header < slots && header < ProbeGrid.headerSlots source test 0 2 &&
       header < ProbeGrid.headerSlots source {test with fenceAge := 8} 0 1)
-    "the header uses one window plus the recent probe interval, the capture block and the supply deadline"
+    "the header needs just the recent probe interval, capture block and supply deadline"
   let (stallLoad,stallInputs) := ProbeGrid.routeStallMoments pi gate 6
   let stallExposure := ProbeGrid.slotExposure cfg test 0 stallLoad stallInputs
   let slower :=
@@ -7007,38 +7025,6 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
   let pi := Float.acos (-1)
   let (drop,mac) := densityLossCaps pi
-  -- Two shifted tests [4,5] and [5,2] share one draw. When queue
-  -- work blocks slot 5, only 4 and 2 remain. With independent draws
-  -- both exact union probabilities must attain the upper bound.
-  let z : Float := 3
-  let q := ProbeGrid.trialRisk (.screen z none)
-  let pair := ProbeGrid.recentRisk 2 2 z 0 none
-  let masked := ProbeGrid.recentRisk 2 2 z 1 none
-  check (0 < q && q < 1 && close pair (q*(1-(1-q)^2)) && close masked (1-(1-q)^2) &&
-      pair < 2*q^2 && q^2 < pair && pair < masked && ProbeGrid.recentRisk 2 2 z 2 none == 1)
-    "the shifted scan must pay for a shared failure once and keep both exclusive trials"
-  -- A recent failure can replace a prefix of a failed interval.
-  -- The two pieces may touch, but cannot use a private draw twice.
-  for n in [:8] do
-    for extra in [:n+1] do
-      let m := n + extra
-      let shift := m+n+1
-      let slots := m+shift
-      let windows := (List.range (slots-n+1)).map fun j =>
-        (List.range n).map fun k => ProbeGrid.recentSlot m shift (j+k)
-      check (windows.all fun xs => xs.eraseDups.length == n &&
-        xs.all fun i => m ≤ i && i < slots)
-        "relocated probe intervals must retain all distinct trials"
-      for i in [:slots] do
-        let a := (List.range n).map fun k => i+k
-        for t in [:n+1] do
-          let count := windows.countP fun xs => t ≤ (xs.filter fun l => a.contains l).length
-          check (count ≤ ProbeGrid.recentCount windows.length n a.length t)
-            "each level of the queue mask must fit the two groups of starts"
-    if n > 1 then
-      let wrong := (List.range n).map fun i => ProbeGrid.recentSlot n (n-1) (1+i)
-      check (wrong.eraseDups.length < n)
-        "an undersized shift would count a packet in both pieces"
   -- At zero driver the unnormalized price is one. Interpolate from that
   -- value to the reflected peak using the Gaussian second moment.
   let adjust (baseline peak : Float) := peak - (peak - baseline) / Float.sqrt 3
@@ -11757,7 +11743,8 @@ private def playbackLine (p : DerivedParams Float) (width d z horizon : Float)
   let n := ProbeGrid.attemptsIn p d (ProbeGrid.playbackWindow p width)
   let q := ProbeGrid.trialRisk (.screen z test.floor)
   let trim := if q < 1 then min n (q/(1-q)).toUInt64.toNat else 0
-  ProbeGrid.exposureLineFor n z (ProbeGrid.playbackSlots p d horizon) n 0 test.floor (some trim)
+  -- Price the unobstructed interval directly, without a per-slot union floor.
+  ProbeGrid.exposureLineFor n z (ProbeGrid.playbackSlots p d horizon) (n+1) 0 test.floor (some trim)
 
 /-- Split the total allowance for exposed probe slots by the processes
 that occupy them. These are contributions to a union bound, with all
@@ -13049,7 +13036,11 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         params.syncBudget params.syncBudget weights)
       let scale := (max 1 a.total).toFloat
       let tol := 1e-8 * (1 + peak)
-      unless a.declined ≤ a.eligible && a.positive ≤ a.eligible && a.eligible ≤ a.total &&
+      let gate := baseRttCeiling params.syncBudget params.knobs.maxReplyLag
+      unless a.longPath ≤ a.declined && a.declined ≤ a.eligible &&
+          a.positive ≤ a.eligible && a.eligible ≤ a.total &&
+          a.largestDeclinedBase.isFinite && a.largestDeclinedRadius.isFinite &&
+          (decide (a.longPath > 0) == decide (a.largestDeclinedBase > gate)) &&
           a.regret.isFinite && a.largest.isFinite && a.excess.isFinite && peak.isFinite &&
           a.dependent.isFinite && a.decisionGap.isFinite && a.crossTerm.isFinite &&
           a.moment.isFinite && a.inflation.isFinite && a.inflation ≤ a.moment + scale * tol &&
@@ -13064,7 +13055,9 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         s!"largest={fmtF a.largest 9} peak={fmtF peak 9} " ++
         s!"moment={fmtF (a.moment/scale) 9} inflation={fmtF (a.inflation/scale) 9} " ++
         s!"dependentRegret={fmtF (a.dependent/scale) 9} decisionGap={fmtF (a.decisionGap/scale) 9} " ++
-        s!"crossTerm={fmtF (a.crossTerm/scale) 9}")
+        s!"crossTerm={fmtF (a.crossTerm/scale) 9} declinedLongPath={a.longPath} " ++
+        s!"baseRttCeilingMs={fmtF (1000*gate) 6} maxDeclinedBaseRttMs={fmtF (1000*a.largestDeclinedBase) 6} " ++
+        s!"maxDeclinedRadiusMs={fmtF (1000*a.largestDeclinedRadius) 6}")
     for (g,r) in t.gaps.zipIdx do
       let pct := if g.slots == 0 then "n/a" else fmtF (100*g.muted.toFloat/g.slots.toFloat) 8
       IO.println (s!"OutputGaps {label} seed={o.seed+i} speaker={r} slots={g.slots} " ++
@@ -13695,7 +13688,6 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
   let tilt (r : Fin R) := slope (z r)
   let width := ProbeGrid.releaseWindow cfg p d
   let n := ProbeGrid.attempts p d
-  let moved := ProbeGrid.recentPrefix p d
   let steps := (pairs+1).toFloat
   let avg (f : Fin R → Float) := speakerMean fun r =>
     if cfg.host r == cfg.sender then 0 else f r
@@ -13716,8 +13708,8 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
     let lines := Vector.ofFn fun r =>
       let q := ProbeGrid.trialRisk (.screen (z r) test.floor)
       let b := if q < 1 then min n (q/(1-q)).toUInt64.toNat else 0
-      ProbeGrid.exposureLine p d (z r) (slots r) n 0 test.floor (some b)
-    let recentLines := Vector.ofFn fun r => ProbeGrid.recentLine p d (z r) (slots r) test.floor
+      -- The interval already accounts for overlap between possible starts.
+      ProbeGrid.exposureLine p d (z r) (slots r) (n+1) 0 test.floor (some b)
     for i in List.finRange (pairs+1) do
       let (g,delta,band,bill) := gated.get i
       let v (r : Fin R) := (d-g r)/(steps+1)^2
@@ -13725,12 +13717,7 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       let drop := avg fun r => ProbeGrid.dropShare cfg p r pi d (g r) (z r) (tilt r)
       let exposure := Vector.ofFn fun r => ProbeGrid.releasedExposure cfg p pi d (g r) pairs +
         ProbeGrid.survivingExposure cfg p pi d (g r) pairs
-      let full (r : Fin R) := ProbeGrid.combinedShare (slots r) (exposure.get r) (lines.get r)
-      let recent (r : Fin R) :=
-        ProbeGrid.combinedShare (slots r - moved) (exposure.get r) (recentLines.get r)
-      let queues := avg fun r => min (full r) (recent r)
-      let oldQueues := avg full
-      let newQueues := avg recent
+      let queues := avg fun r => ProbeGrid.combinedShare (slots r) (exposure.get r) (lines.get r)
       let nic := avg fun r => ProbeGrid.interfaceRisk pi (g r) (v r) pairs
       let beacon := avg fun r => ProbeGrid.beaconRisk pi (g r) width (v r)
       let a := Vector.ofFn fun r => ProbeGrid.delayWindow pi (g r) width pairs
@@ -13747,9 +13734,8 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       let budget := beforeJoint - p.weights.missed*(delta + fast*share)
       let readBudget := beforeReading - p.weights.missed*(delta + fast*share)
       unless bill.isFinite && 0 ≤ bill && (bill ≤ gross || agrees bill gross) &&
-          readBudget.isFinite && budget.isFinite && n ≤ moved && [band,drop,queues,oldQueues,newQueues,nic,beacon,delay,linear,quadratic].all
+          readBudget.isFinite && budget.isFinite && [band,drop,queues,nic,beacon,delay,linear,quadratic].all
           (fun v => v.isFinite && 0 ≤ v && v ≤ 1) &&
-          (queues ≤ oldQueues || agrees queues oldQueues) && (queues ≤ newQueues || agrees queues newQueues) &&
           (delay ≤ linear || agrees delay linear) && (delay ≤ quadratic || agrees delay quadratic) &&
           fresh.isFinite && left.isFinite && (List.finRange R).all (fun r =>
             0 < g r && ((gates.get r).clip (g r)).longest ≤ g r && 0 < room r) do
@@ -13765,8 +13751,7 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
         s!"delay {fmtF delay 6} fresh slots/s {fmtF fresh 6} margin {fmtF left 6} " ++
         s!"mean ms {fmtF (1000*avg mean) 6} RMS ms {fmtF (1000*avg rms) 6} " ++
         s!"linear {fmtF linear 6} quadratic {fmtF quadratic 6} " ++
-        s!"full queues {fmtF oldQueues 6} recent queues {fmtF newQueues 6} attempts {n} " ++
-        s!"slots {fmtF (avg fun r => (slots r).toFloat) 3} recent {fmtF (avg fun r => (slots r - moved).toFloat) 3} moved {moved} " ++
+        s!"attempts {n} slots {fmtF (avg fun r => (slots r).toFloat) 3} " ++
         s!"joint budget {fmtF budget 6} reading budget {fmtF readBudget 6} " ++
         s!"path gross {fmtF gross 6} path bill {fmtF bill 6} path budget {fmtF (budget-bill) 6} " ++
         "(full source, service and timing balance open)")

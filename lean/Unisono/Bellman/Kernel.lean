@@ -2752,10 +2752,10 @@ def maxPongAge (p : DerivedParams K) : K :=
   let two := sAdd s1 s1
   sDiv (sDiv p.knobs.syncWin two) two
 
-/-- A completed half-window, shifted across any interval without
-replies, covers the stored minima. For fresh headers we also need
-the last reply to respect the fence. The quarter remains available
-for the offset bound even when the header test cannot pass. -/
+/-- Every valid reply in the most recent half-window bounds the
+published minima. Admission also requires a reply within the fence.
+The quarter remains available for the offset bound even when the
+header test cannot pass. -/
 def probeWindow (p : DerivedParams K) : K :=
   let halfWindow := sDiv p.knobs.syncWin (sAdd s1 s1)
   sMax (maxPongAge p) (sMin halfWindow p.fenceAge)
@@ -2769,10 +2769,10 @@ def playbackWindow (p : DerivedParams K) (width : K) : K :=
 /-- A whole replay cell fits strictly inside any open probe interval. -/
 def step (p : DerivedParams K) : K := sDiv (probeWindow p) (sAdd s1 s1)
 
-/-- One window of edge history, one earlier empty half at startup
-and the maximum age of a published edge. -/
-def span (p : DerivedParams K) : K :=
-  sAdd (sAdd p.knobs.syncWin (sDiv p.knobs.syncWin (sAdd s1 s1))) p.fenceAge
+/-- One synchronization window plus the maximum publication age.
+The current and previous halves cover the latest half-window even at
+startup. The remaining half is available to align playback with capture. -/
+def span (p : DerivedParams K) : K := sAdd p.knobs.syncWin p.fenceAge
 
 def cells (p : DerivedParams K) : Nat := AlgScalar.floorNat (sDiv (span p) (step p))
 
@@ -3267,11 +3267,9 @@ def routeOutageStarts (pi bound : K) (pairs : Nat) : K :=
   let terms := sAdd (outageMixTerm pi bound pairs half) (outageMixTerm pi bound pairs (sNeg half))
   sMin (separateOutageStarts pi bound pairs) (sMul queueModulationRatio (sDiv terms two))
 
-/-- One probe interval bounds the age of the sender update. One
-more synchronization window covers either choice of active minima.
-The initial observations have a separate finite charge. -/
-def headerLookback (p : DerivedParams K) : K :=
-  sAdd p.knobs.syncWin (probeWindow p)
+/-- A timely pong in this interval is represented in the current
+or preceding fresh half, even after another reply has arrived. -/
+def headerLookback (p : DerivedParams K) : K := probeWindow p
 
 /-- A timely original must be handed over by its supply deadline.
 Convert the remaining capture block and deadline to sender seconds. -/
@@ -3526,13 +3524,15 @@ def coverSlope (base : K) (risk : Nat → K) : Nat → K
   | a+1 => sMax (coverSlope base risk a)
       (sDiv (sSub (risk (a+1)) base) (AlgScalar.ofNat (a+1)))
 
-/-- m sets the intercept at the old packet allowance. N is the
-number of attempts guaranteed in any failed probe interval. The maximum
-at zero exposure avoids any reliance on numeric monotonicity. -/
+/-- With m ≤ n, retain the packet allowance for m of the n guaranteed
+attempts as a lower limit on the intercept. With m > n no such subset
+exists, so use the actual zero-exposure interval bound. In both cases
+the slope covers every possible number of obstructed attempts. -/
 def exposureLineFor (n : Nat) (z : K) (slots m k : Nat)
     (floor : Option K := none) (trim : Option Nat := none) : ExposureLine K :=
   let risk (a : Nat) := intervalRisk slots n z a k floor trim
-  let base := sMax (selectedRisk slots z m k floor) (risk 0)
+  let prior := if m ≤ n then selectedRisk slots z m k floor else s0
+  let base := sMax prior (risk 0)
   ⟨base, coverSlope base risk n⟩
 
 def exposureLine (p : DerivedParams K) (d z : K) (slots m k : Nat)
@@ -3559,38 +3559,6 @@ packet draws. The input is the per-direction exposure bound. -/
 def combinedShare (slots : Nat) (leg : K) (line : ExposureLine K) : K :=
   let touches := sMul (AlgScalar.ofNat slots) (sAdd leg leg)
   sMin s1 (sAdd line.base (sMul line.slope touches))
-
-/-- The rightmost probe interval of the selected half-window is
-enough. The preceding prefix of this many slots can be replaced by
-later failures, including when the fence is shorter than a half. -/
-def recentPrefix (p : DerivedParams K) (d : K) : Nat :=
-  let half := sDiv p.knobs.syncWin (sAdd s1 s1)
-  AlgScalar.floorNat (sDiv half (attemptSpan p d)) - 1
-
-/-- A missing valid update certifies failure at the new position.
-The shift covers a half-window and one probe interval. -/
-def recentSlot (m shift i : Nat) : Nat := if i < m then i + shift else i
-
-/-- Within each of the two groups of starts, a queue mask can hit
-many slots in only a limited number of intervals. Charge each group
-once and cap the total by the number of starts. -/
-def recentCount (starts n a t : Nat) : Nat :=
-  let count := crowdedGroups starts n 0 a t
-  min starts (count + count)
-
-/-- Price the same union of shifted windows after counting how many
-can have each number of hits. The unit cap includes the empty test. -/
-def recentRisk (starts n : Nat) (z : K) (a : Nat) (mac : Option K) : K :=
-  if n ≤ a then s1 else
-    scanPrice (recentCount starts n a) (trialRisk (.screen z mac)) n a
-
-def recentLine (p : DerivedParams K) (d z : K) (slots : Nat) (mac : Option K) : ExposureLine K :=
-  let n := attempts p d
-  let risk (a : Nat) := recentRisk (slots-n+1) n z a mac
-  ⟨risk 0, coverSlope (risk 0) risk n⟩
-
-def recentShare (p : DerivedParams K) (d z : K) (slots : Nat) (mac : Option K) (leg : K) : K :=
-  combinedShare (slots - recentPrefix p d) leg (recentLine p d z slots mac)
 
 /-- Charge the time either directed outage queue spends draining in
 the admission history. A continuous outage of length gap uses up the

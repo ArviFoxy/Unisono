@@ -244,7 +244,7 @@ omit pop support [DecidableEq H] in
 include hk in
 private theorem window_nonneg : 0 ≤ L + V := by
   have hs : 0 ≤ span tp :=
-    add_nonneg (add_nonneg hk.syncWin_pos.le (div_nonneg hk.syncWin_pos.le (add_nonneg zero_le_one zero_le_one)))
+    add_nonneg hk.syncWin_pos.le
       (tightParams_fenceAge_pos dep la c hk).le
   exact add_nonneg (mul_nonneg (Real.exp_pos _).le hs)
     (mul_nonneg (Real.exp_pos _).le hk.syncWin_pos.le)

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.ProbeRedraw
-public import Unisono.Bellman.ProbeRecent
+public import Unisono.Bellman.ProbeJitter
 
 /-!
 # Delay charge at the receiver
@@ -310,21 +310,16 @@ theorem beaconShare_le_evaluated (hR : 0 < R) (hd : ∀ j, 0 < δ j)
   refine (beaconShare_le_window dep la c kn hk τs δ cut z β x m k hd hx hz pairs b).trans
     (add_le_add le_rfl (windowDelay_rate dep la c kn hk δ cut z x hR hd hx hz pairs b))
 
-def recentEvaluatedShare (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :=
-  ENNReal.ofReal (speakerMean fun j =>
-    historyAllowance dep la c kn j (τs j) (δ j) (cut j) (z j) (β j) (m j) (k j) pairs (b j)) +
-    ENNReal.ofReal (speakerMean fun j => probeDelayRisk dep la c kn pairs j (δ j) (cut j) (x j) (z j) (b j))
-
 include hk in
-/-- Both history tests bound the actual header failures on the full
-prior. Use the smaller queue charge before averaging over speakers. -/
-theorem admissionOutage_le_recent [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp (δ j))
+/-- Price the single interval needed at a handover, including its
+possible positions between capture and the supply deadline. -/
+theorem admissionOutage_le_evaluated [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp (δ j))
     (hd : ∀ j, 0 < δ j) (hx : ∀ j, 0 ≤ x j) (hz : ∀ j, 0 ≤ z j) (hβ : ∀ j, 0 ≤ β j)
     (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :
     frameRate dep (fun j p n => if covered dep j (cut j) p then 0 else
       admissionOutage dep la c kn j (δ j) p n (.handover (τs j))) ≤
-      recentEvaluatedShare dep la c kn τs δ cut z β x m k pairs b :=
-  (admissionOutage_le_historyAllowance dep la c kn hk τs δ cut z β x m k hR hf hd hx hz hβ pairs b).trans
-    (add_le_add le_rfl (windowDelay_rate dep la c kn hk δ cut z x hR hd hx hz pairs b))
+      evaluatedShare dep la c kn τs δ cut z β x m k pairs b :=
+  (admissionOutage_le_beacons dep la c kn hk τs δ cut z β m k hR hf hd hz hβ pairs b).trans
+    (beaconShare_le_evaluated dep la c kn hk τs δ cut z β x m k hR hd hx hz pairs b)
 
 end Unisono.Solutions.Tight.Bellman.ProbeGrid

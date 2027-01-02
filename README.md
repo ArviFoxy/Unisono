@@ -31,6 +31,16 @@ those tradeoffs. Each host uses local timestamps and received messages
 to estimate clock offset and drift, when the audio device will play a
 sample, and the likelihood that a packet will arrive in time.
 
+The [sender](lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+tracks the smallest forward delay, return delay and round trip in
+each half of a sliding history. On every valid reply it combines
+the current and previous fresh halves. It keeps the timestamp of
+each directional minimum, which may come from a different reply.
+The third half helps estimate clock drift. This takes constant work
+and storage per peer. The [coverage proof](docs/theorems.md#which-probes-can-affect-a-timely-header)
+shows why a fast reply still counts if the window rotates before
+the next audio header.
+
 ### Admissible weight ratios (initial proposal)
 
 **Target region.** Aim to cover the full range of reasonable listening
@@ -233,6 +243,13 @@ misses per second on this row average over all draws from the prior.
 On a rejected route every output is silent. Other routes contribute
 zero to this row and can still miss samples for other reasons.
 
+A [stress replay](docs/theorems.md#clock-updates-across-a-rotation)
+shows this limit in practice. One speaker stayed silent for all
+575,999 output samples, despite regular replies. Its 433 ms base
+round trip exceeded the HiFi admission ceiling. `AdmissionOffers`
+counts such refusals in `declinedLongPath`. Only the evaluator sees
+the true base delay. The sender decides from timestamps.
+
 The sender uses spare bandwidth to [protect cached audio](docs/theorems.md#timing-a-copy-before-feedback)
 when a gap report might arrive too late. It sends an immediate copy
 first. If there is time and capacity, it also sends an older block whose
@@ -409,10 +426,11 @@ A pause that starts after a ping has left cannot delay its release.
 When the sending host and link queue are clear at transmission,
 [Lean checks three outgoing queues](docs/theorems.md#including-medium-and-shared-channel-storms)
 within one timer period. The reply and shared channel still use the
-whole attempt. On the same 48 kHz HiFi receiver this reduces the
+whole attempt. At 48 kHz with the HiFi profile, using the latest
+half-window and pricing overlapping intervals reduces the
 [Float upper estimate](docs/theorems.md#which-probes-cover-playback)
-from 526,269 to **514,947 cost units/s**. Synchronization accounts
-for 514,387. Silence costs about 48,000 units/s. This remains a
+from 514,947 to **487,139 cost units/s**. Synchronization accounts
+for 486,580. Silence costs about 48,000 units/s. This remains a
 **coarse finiteness bound**. The separate
 [savings calculation](docs/theorems.md#shared-budget-for-a-clock-probe-and-its-reply)
 still needs bounds on foregone playback and excess clock error.
@@ -1027,88 +1045,36 @@ change neither the receiver nor the five objective weights.
 The [probe exposure analysis](docs/theorems.md#probe-slots-exposed-to-link-outages)
 uses the same replies as playback. The 48 kHz HiFi example has a
 15 s synchronization window and a 6 s age limit for published clock
-estimates. Each reply must pass a separate 3.75 s age check. A gap
-between rotations contains no valid replies, so the proof can slide
-the half-window covering the stored minima across that gap. It can
-then check for a timely reply every 6 s, up from 3.75 s.
+estimates. Each reply must pass a separate 3.75 s age check.
+The [header proof](docs/theorems.md#which-probes-can-affect-a-timely-header)
+needs just **one timely response in the last 6 seconds**, once the
+schedule is committed and the configured fence, floor and cost
+checks pass. A new, slower response cannot erase it. At a 12.857 ms
+probe deadline, the interval still contains 52 distinct attempts.
+The [playback proof](docs/theorems.md#which-probes-cover-playback)
+allows for uncertainty about which header a receiver used. Its
+search starts 21 seconds before the shifted capture, down from 28.5.
 
-At the first probe deadline above the largest original-packet
-round-trip cutoff (12.857 ms versus 11.667 ms), this gives 52 disjoint
-attempts per interval, up from 32. All possible intervals for a
-capture use one grid of 386 slots. The
-[`request header` test](docs/theorems.md#which-probes-can-affect-a-timely-header)
-needs only 187 slots after the first observations. These grids are
-used to prove a bound. They do not change the sender or receiver.
-
-The evaluator reports the following Float allowances in equivalent
-output slots per second for this example. It selects ten attempts
-and requires at least one remaining obstruction. Each row includes
-the preceding queues. Each has a different event left to bound.
-
-| Probe calculation | Queues and private packet draws per second |
-|---|---:|
-| `request exposure` charges link outages and packet draws separately | 2,048.52 |
-| [`request combined`](docs/theorems.md#joint-price-for-outages-and-packet-draws) uses the actual count of affected slots | 1,838.03 |
-| [`request stalls`](docs/theorems.md#including-mac-stalls) adds network interface stalls | 2,456.77 |
-| `request header` uses the shorter history including stalls | 1,190.74 |
-| [`request fifo`](docs/theorems.md#including-directed-link-pauses) adds directed link pauses | 3,974.10 |
-| [`request hosts`](docs/theorems.md#including-both-hosts) adds both hosts' OS pauses | 8,980.27 |
-| [`request storms`](docs/theorems.md#including-medium-and-shared-channel-storms) checks outgoing queues at send and adds radio congestion | 10,770.14 |
-| [`request surviving`](docs/theorems.md#host-and-channel-costs-on-timely-routes) excludes routes already paid for | 10,250.90 |
-
-[`request guarded`](docs/theorems.md#the-sync-guard-and-the-path-mean)
-uses the lower of two synchronization charges on the same histories.
-[`request interface`](docs/theorems.md#fixed-interface-delays-on-clear-paths)
-also prices fixed delays on both network interfaces. At a propagation
-cutoff of 11.667 ms, the interface charge is 3.79 slots/s. Only about
-0.595 ms remains across both directions for all varying delays.
-
-The [`request beacons` calculation](docs/theorems.md#beacon-waits-on-admission-probes)
-can charge more routes up front to leave more time per beacon.
-At a 5 ms cutoff, it reserves 1.815 ms per beacon and leaves 3.631 ms
-across both directions for jitter, dynamic propagation and retries.
-The queue and private draw allowance falls to 7,576.83 slots/s.
-After the propagation, drop, interface and beacon charges, the
-remaining budget is **7,275.86 units/s plus spare delivery credit**.
-The shorter probe interval in revision `de746bd` left 813.16 units/s
-at the same deadline and cutoff.
-
-This budget must cover unused service, the remaining probe failures
-and excess clock error together. Only 74 of 462 HiFi rows have a
-positive budget before these costs and spare credit. None do for
-LipSync, Monitor, Video or Stage. The proof still does not establish
-savings over silence. See `Playback` for simulated misses.
-
-The [`request retries` calculation](docs/theorems.md#removing-retry-delays-from-the-remaining-probe-failures)
-asks how much it costs to exclude retries from the remaining delays.
-The proof counts fewer usable probes and pays for intervals where the
-link failure probability could exceed a chosen ceiling. At the same
-12.857 ms deadline and 5 ms cutoff, the best HiFi row in this sweep leaves
-**1,110.91 units/s** before spare credit, unused service, jitter,
-dynamic propagation and clock excess. Live and Smooth have 3,046.95 and
-3,038.80 units/s left respectively. These are budgets in a bound. None
-of the tests changes playback or charges the listener for a retry.
-
-The [`request overlap` calculation](docs/theorems.md#overlapping-probe-intervals)
-uses the fact that neighboring intervals test many of the same probes.
-For HiFi, adjacent windows share 51 of 52 attempts. Accounting for
-all 136 overlapping starts reduces the queue and packet charge from
-12,566.60 to **7,949.87 equivalent slots/s**. These are allowances in the proof.
-Playback and the five weights are unchanged.
-
-At the same cutoff and retry threshold, **5,727.64 units/s plus spare
-delivery credit** remain for unused service, probe failures involving
-jitter or varying propagation, and excess clock error. The comparison
-uses the same test for the remaining failures in both calculations.
-Eleven of 147 HiFi rows leave room for these costs before spare credit.
-Proving that the costs fit is still open.
+The evaluator reports the [joint charge for packet draws and
+queues](docs/theorems.md#joint-price-for-outages-and-packet-draws)
+in equivalent output slots per second. It includes [network interface
+stalls](docs/theorems.md#including-mac-stalls), [directed link pauses](docs/theorems.md#including-directed-link-pauses),
+[host delays](docs/theorems.md#including-both-hosts) and
+[shared channel storms](docs/theorems.md#including-medium-and-shared-channel-storms).
+`request beacons` also reserves time for the interface and the
+[beacon waits](docs/theorems.md#beacon-waits-on-admission-probes).
+`request retries` accounts for the cost of excluding [long retry
+sequences](docs/theorems.md#removing-retry-delays-from-the-remaining-probe-failures)
+from the remaining probe failure event. `request overlap` uses the
+[probes shared by adjacent intervals](docs/theorems.md#overlapping-probe-intervals).
+These are steps in bounding the same five objectives.
 
 The [`request delay` calculation](docs/theorems.md#shared-budget-for-a-clock-probe-and-its-reply)
 uses a common round-trip cutoff for original audio and clock probes.
 On a route already charged for an entire block, a stale clock cannot
 consume that quota a second time. Lean proves this accounting and
 allows a fast outbound probe to leave more time for its reply.
-[`admissionOutage_le_recent`](lean/Unisono/Bellman/ProbePrice.lean)
+[`admissionOutage_le_evaluated`](lean/Unisono/Bellman/ProbePrice.lean)
 bounds the remaining charge over the full prior. Jitter and the
 base round trip depend on the same network conditions. Lean uses both
 the mean and the second moment of delay on routes inside the cutoff.
@@ -1122,30 +1088,29 @@ allows any regime in the window to supply each scale. It sums their
 squares to bound the squared delay. Route jumps can accumulate, so
 the proof still accounts for the square of their sum.
 
-The sender can use an older clock observation only if no newer
-observation has displaced it. That absence tells us where more probes
-failed. [Lean uses those failures](docs/theorems.md#which-clock-history-can-still-matter)
-to charge fewer queue slots. Neighboring tests share most of their
-probes. [Counting that overlap](docs/theorems.md#overlapping-probe-intervals)
-reduces the price of a missing clock update even when the tests visit
-the packets out of order. The controller and all five weights are unchanged.
+[Lean counts only candidate intervals](docs/theorems.md#which-clock-history-can-still-matter)
+between capture minus the probe interval and the latest possible
+handover. The cost bound for an unobstructed interval accounts
+for overlap between successive tests. The calculation then allows
+for every possible number of probes blocked by queues.
 
 At a 182.857 ms probe deadline, a 3.333 ms cutoff and two proof retries,
-the default HiFi calculation uses 50 of 75 queue slots and keeps 20
-distinct trials per test. The Float lower estimate is **18,387 fresh
-cached slots/s**. These slots have audio and a fresh clock. The receiver
-still needs a feasible playback position to use them.
+the HiFi calculation uses 20 distinct trials on 22 candidate slots.
+At the same weights and proof settings the Float lower estimate
+rises from 18,387 to **23,450 fresh cached slots/s**. These
+slots have audio and a fresh clock. The receiver still needs a
+feasible position to use them.
 
-At that setting, checking outgoing queues at send raises the
-**intermediate margin** against silence from **+4,476 to +5,541 cost
-units/s**. This includes source credit and scheduled synchronization.
-On the default six-pair HiFi grid, 63 of 280 proof settings have a
-positive margin, up from 57. These settings affect the analysis only.
+The **intermediate margin** against silence rises from +5,541 to
+**+10,604 cost units/s**. This includes source credit and scheduled
+synchronization. On the default six-pair HiFi grid, 153 of 280
+proof settings have a positive margin, up from 63. The proof
+settings affect the analysis only.
 
 **Savings over silence are still unproved.** The cost of unused
 service and excess clock error must fit within the margin plus spare
-delivery credit under the full prior. The 64 warmed HiFi runs had
-no silent slots attributed to a missing clock estimate. The largest
+delivery credit under the full prior. In 64 earlier warmed HiFi
+runs, no silent slots were attributed to a missing clock estimate. The largest
 observed failures involved [unavailable audio and errors in relative
 timing](docs/theorems.md#playback-opportunities-on-the-warmed-hifi-draws).
 
@@ -1168,18 +1133,18 @@ plus the lower rate of that combined credit is at most the cost of silence.
 We still need a lower bound on sustained playback and an upper bound
 on the timing cost to establish savings by this route.
 
-The `joint budget` column at the 182.857 ms setting is **10,602 cost
+The `joint budget` column at the 182.857 ms setting is **15,665 cost
 units/s**. It must cover the full receiver clock charge and the remaining
 service cost, after credit. Using the per-speaker estimates in
-`playback timing` adds 5.57 units/s to that budget in HiFi.
-The +5,541 margin above pays part of the clock cost up front.
+`playback timing` adds 6.73 units/s to that budget in HiFi.
+The +10,604 margin above pays part of the clock cost up front.
 Comparing those two numbers alone cannot tell us which bound is
 better. Neither proves savings over silence.
 
 [`PathBalance`](docs/theorems.md#separating-propagation-from-excess-clock-error)
 splits off the propagation part of that receiver charge. At the
 same HiFi setting it reserves **1,297 units/s** for propagation,
-leaving **9,305 units/s** for service and excess clock error after
+leaving **14,368 units/s** for service and excess clock error after
 credit. The proof caps the credit spent on each distinct frame.
 We still need the long-run rate of the remaining charge to show
 savings over silence. The two budgets cover different costs.
@@ -1187,7 +1152,7 @@ savings over silence. The two budgets cover different costs.
 The `ClockBalance` rows with a deadline and cutoff show the outstanding
 charge (`due`) or unused credit (`spare`) for each simulation window.
 On the default grid at 182.857 ms and gate 2/7, the outstanding
-charge was zero on all 64 warmed HiFi draws, yet 11 draws had silent
+charge was zero on all 64 earlier warmed HiFi draws, yet 11 draws had silent
 output. The comparison already charges for delivery failures, late
 callbacks and jumps. These are replay checks. The full-prior rate of
 the outstanding charge remains open.
@@ -1228,11 +1193,11 @@ a given draw. The controller still uses its original estimate.
 
 On the default proof grid all eight profiles have a positive
 `reading budget` somewhere. The largest HiFi allowance rose from
-15,109 to **16,166 units/s**. It must still cover the unpaid cost
+16,166 to **22,438 units/s**. It must still cover the unpaid cost
 after credit under the full prior. The earlier `joint budget`
 already paid latency and tracking up front, so the two columns
-cannot be compared on their own. The weight region, controller and
-five objectives are unchanged.
+cannot be compared on their own. The weight region and five
+objectives are unchanged.
 
 On Video seed 0, **22.89% of output slots were silent** in a 12-second
 window after 40 seconds of warm-up. One speaker went silent for about

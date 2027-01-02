@@ -655,6 +655,27 @@ private theorem measurable_halfSyncWin_mk {ho : β → Bool} {ws mf tmf mb tmb m
   exact measurable_iff_comap_le.mp
     (h1.prodMk (h2.prodMk (h3.prodMk (h4.prodMk (h5.prodMk (h6.prodMk h7))))))
 
+private theorem measurable_halfSyncWin_combine {p q : β → HalfSyncWin ℝ}
+    (hp : Measurable p) (hq : Measurable q) :
+    Measurable fun x => (p x).combine (q x) := by
+  have f : Measurable (fun w : HalfSyncWin ℝ => w.minF) :=
+    (comap_measurable halfSyncWinEmbed).snd.snd.fst
+  have tf : Measurable (fun w : HalfSyncWin ℝ => w.tMinF) :=
+    (comap_measurable halfSyncWinEmbed).snd.snd.snd.fst
+  have b : Measurable (fun w : HalfSyncWin ℝ => w.minB) :=
+    (comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.fst
+  have tb : Measurable (fun w : HalfSyncWin ℝ => w.tMinB) :=
+    (comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.snd.fst
+  have r : Measurable (fun w : HalfSyncWin ℝ => w.minRtt) :=
+    (comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.snd.snd
+  exact measurable_halfSyncWin_mk measurable_const
+    ((comap_measurable halfSyncWinEmbed).snd.fst.comp hp)
+    ((f.comp hp).min (f.comp hq))
+    (measurable_cond' (measurable_sLt (f.comp hq) (f.comp hp)) (tf.comp hq) (tf.comp hp))
+    ((b.comp hp).min (b.comp hq))
+    (measurable_cond' (measurable_sLt (b.comp hq) (b.comp hp)) (tb.comp hq) (tb.comp hp))
+    ((r.comp hp).min (r.comp hq))
+
 private theorem measurable_peerSyncState_mk {a b c : β → HalfSyncWin ℝ}
     (ha : Measurable a) (hb : Measurable b) (hc : Measurable c) :
     Measurable fun x => PeerSyncState.mk (a x) (b x) (c x) := by
@@ -1057,12 +1078,16 @@ private theorem measurable_updatePeerSync (kn : TightKnobs ℝ) (slopeCap : ℝ)
   have hfreshW : Measurable freshWFn :=
     measurable_halfSyncWin_mk measurable_const hn hfwd h1 hbwd h4 hrtt
   let actFn : β → HalfSyncWin ℝ := fun x =>
-    if useP12Fn x = true then p1 x else if c1FreshFn x = true then c1 x else freshWFn x
+    if p1FreshFn x = true then
+      (if c1FreshFn x = true then (p1 x).combine (c1 x) else p1 x)
+    else if c1FreshFn x = true then c1 x else freshWFn x
   let oldFn : β → HalfSyncWin ℝ := fun x =>
     if useP12Fn x = true then p2 x
     else if p1FreshFn x = true then p1 x else HalfSyncWin.empty
   have hact : Measurable actFn :=
-    measurable_cond' huseP12 hp1 (measurable_cond' hc1Fresh hc1 hfreshW)
+    measurable_cond' hp1Fresh
+      (measurable_cond' hc1Fresh (measurable_halfSyncWin_combine hp1 hc1) hp1)
+      (measurable_cond' hc1Fresh hc1 hfreshW)
   have hold : Measurable oldFn :=
     measurable_cond' huseP12 hp2 (measurable_cond' hp1Fresh hp1 measurable_const)
   let offCur : β → ℝ := fun x => sMul (sQ 1 2) (sSub (actFn x).minF (actFn x).minB)

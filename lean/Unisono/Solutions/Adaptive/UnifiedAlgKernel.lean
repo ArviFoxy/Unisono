@@ -618,10 +618,21 @@ floored, after taking the window minimum. -/
 @[inline] def minPongRtt (replyLag : K) : K :=
   sMul (sSub s1 (sExp (sAdd maxClockLogRateK maxClockLogRateK))) replyLag
 
-/-- Update the two-completed-half-window one-way-minimum state with one valid 4-timestamp pong
-exchange `(t1, t2, t3, t4)` and compute the continuous `(offNow, slope, now, minRtt)` estimate.
-Using completed half-windows `(prev2, prev1)` eliminates 1-probe rotation noise while bounding
-probe age deterministically by `(3/2) * syncWin` and probe RTT by `2 * maxLat`. -/
+/-- Take the best observed round trip and each directional minimum
+over the two halves. Keep the stamp of the observation that attained
+each minimum. This summary is never written back into either half. -/
+def HalfSyncWin.combine (prev cur : HalfSyncWin K) : HalfSyncWin K :=
+  { hasObs := true, winStart := prev.winStart
+    minF := sMin prev.minF cur.minF
+    tMinF := if AlgScalar.lt cur.minF prev.minF then cur.tMinF else prev.tMinF
+    minB := sMin prev.minB cur.minB
+    tMinB := if AlgScalar.lt cur.minB prev.minB then cur.tMinB else prev.tMinB
+    minRtt := sMin prev.minRtt cur.minRtt }
+
+/-- Publish the directional minima of the current and preceding
+fresh halves at each valid reply. Keep the older half for slope
+estimation. A long gap expires the old minima independently of
+the rotation schedule. -/
 def updatePeerSync (kn : TightKnobs K) (slopeCap now t1 t2 t3 t4 : K)
     (ps : PeerSyncState K) : PeerSyncState K × Option (AlgEdgeEst K) :=
   let replyLag := sSub t3 t2
@@ -656,7 +667,8 @@ def updatePeerSync (kn : TightKnobs K) (slopeCap now t1 t2 t3 t4 : K)
     let c1Fresh := c1.hasObs
       && AlgScalar.le c1.tMinF now && AlgScalar.le (sSub now c1.tMinF) ageCap
       && AlgScalar.le c1.tMinB now && AlgScalar.le (sSub now c1.tMinB) ageCap
-    let active := if useP12 then p1 else if c1Fresh then c1 else freshW
+    let active := if p1Fresh then (if c1Fresh then p1.combine c1 else p1)
+    else if c1Fresh then c1 else freshW
     let older := if useP12 then p2 else if p1Fresh then p1 else HalfSyncWin.empty
     let offCur := sMul (sQ 1 2) (sSub active.minF active.minB)
     let tCur := sMul (sQ 1 2) (sAdd active.tMinF active.tMinB)

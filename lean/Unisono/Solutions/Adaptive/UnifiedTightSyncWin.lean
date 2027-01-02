@@ -15,9 +15,8 @@ The coverage invariant connects the sync gate to probe liveness and full-prior n
   forward and backward delays minimize independently across a closed half-window.
 - `TightSyncWinInv` & `tightSyncWinInv_run`: inductive run invariant proving that every ready
   `AlgEdgeEst` / `AlgSyncInfo` satisfies BOTH `baseRtt ≤ syncBaseRttGate` AND the exact
-  window coverage properties. Shifting over the gap between rotations gives
-  a full half-window of coverage for the selected minima. At startup the
-  forwarded metadata can use an earlier half with no observations.
+  window coverage properties. The current and previous halves jointly cover the latest
+  half-window, including replies straddling a rotation.
 -/
 
 @[expose] public noncomputable section
@@ -203,14 +202,14 @@ def HalfWinCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : 
         ∧ hw.minB ≤ rs a₄ - rh s₃
         ∧ hw.minRtt ≤ (rh a₂ - rs s₁) + (rs a₄ - rh s₃))
 
-/-- Full coverage invariant on `PeerSyncState` (`prev2, prev1, cur`) at step `n`. -/
+/-- Coverage of the two halves used for minima at step `n`. The older
+half affects only the clamped slope and needs no coverage invariant. -/
 def PeerSyncCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
     (p : UnifiedSpace H R) (la : ℕ+) (peer : H) (n : ℕ) (ps : PeerSyncState ℝ) : Prop :=
   let σ := unifiedTightSolution dep lookahead c knobs
   let w := unifiedWorld dep p
   let rs := (w.clock dep.sender).read
-  HalfWinCov dep lookahead c knobs p la peer n ps.prev2
-  ∧ HalfWinCov dep lookahead c knobs p la peer n ps.prev1
+  HalfWinCov dep lookahead c knobs p la peer n ps.prev1
   ∧ HalfWinCov dep lookahead c knobs p la peer n ps.cur
   ∧ (ps.cur.hasObs = true →
       (∃ t_c : Time, rs t_c = ps.cur.winStart ∧ (σ.states w la n).toState.DueFrom w t_c)
@@ -225,9 +224,6 @@ def PeerSyncCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs :
           ValidPongAt dep lookahead c knobs p la peer k t_ev s₁ a₂ s₃ a₄ →
           ps.prev1.winStart + (1 / 2) * knobs.syncWin ≤ rs t_ev → rs t_ev < ps.cur.winStart →
           False)
-  ∧ (ps.prev2.hasObs = true →
-      ps.prev1.hasObs = true
-      ∧ ps.prev2.winStart + (1 / 2) * knobs.syncWin ≤ ps.prev1.winStart)
   ∧ (ps.cur.hasObs = false →
       ∀ k < n, ∀ t_ev s₁ a₂ s₃ a₄,
         ValidPongAt dep lookahead c knobs p la peer k t_ev s₁ a₂ s₃ a₄ → False)
@@ -235,19 +231,65 @@ def PeerSyncCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs :
       ∀ k < n, ∀ t_ev s₁ a₂ s₃ a₄,
         ValidPongAt dep lookahead c knobs p la peer k t_ev s₁ a₂ s₃ a₄ →
         ps.cur.winStart ≤ rs t_ev ∧ rs t_ev < ps.cur.winStart + (1 / 2) * knobs.syncWin)
-  ∧ (ps.prev1.hasObs = true → ps.prev2.hasObs = false →
-      ∀ k < n, ∀ t_ev s₁ a₂ s₃ a₄,
-        ValidPongAt dep lookahead c knobs p la peer k t_ev s₁ a₂ s₃ a₄ →
-        (ps.prev1.winStart ≤ rs t_ev ∧ rs t_ev < ps.prev1.winStart + (1 / 2) * knobs.syncWin)
-        ∨ (ps.cur.winStart ≤ rs t_ev ∧ rs t_ev < ps.cur.winStart + (1 / 2) * knobs.syncWin))
+
+/-- A reply strictly newer than one half-window is in the current
+half, or in a previous half that is still fresh. This also covers
+two events with identical sender-clock readings, in execution order. -/
+theorem PeerSyncCov.recent {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
+    {knobs : TightKnobs ℝ} {p : UnifiedSpace H R} {la : ℕ+} {peer : H} {n k : ℕ}
+    {ps : PeerSyncState ℝ} {now : ℝ} {t u v y z : Time}
+    (hcov : PeerSyncCov dep lookahead c knobs p la peer n ps)
+    (ho : ps.cur.hasObs = true) (hs : ps.cur.winStart ≤ now)
+    (hv : ValidPongAt dep lookahead c knobs p la peer k t u v y z) (hk : k < n)
+    (ht : now - 1/2 * knobs.syncWin < ((unifiedWorld dep p).clock dep.sender).read t) :
+    let rs := ((unifiedWorld dep p).clock dep.sender).read
+    let rh := ((unifiedWorld dep p).clock peer).read
+    let covers := fun w : HalfSyncWin ℝ => w.minF ≤ rh v - rs u ∧ w.minB ≤ rs z - rh y ∧
+      w.minRtt ≤ (rh v - rs u) + (rs z - rh y)
+    covers ps.cur ∨ (ps.prev1.hasObs = true ∧ now - knobs.syncWin ≤ ps.prev1.winStart ∧
+      covers ps.prev1) := by
+  intro rs rh covers
+  obtain ⟨hp,hc,hcur,hprev,_,honly⟩ := hcov
+  by_cases h : ps.cur.winStart ≤ rs t
+  · exact .inl ((hc ho).2.2.2.2.2 k hk _ _ _ _ _ hv h ((hcur ho).2.2 k hk _ _ _ _ _ hv))
+  have hobs : ps.prev1.hasObs = true := by
+    by_contra hno
+    exact h (honly ho (Bool.eq_false_iff.mpr hno) k hk _ _ _ _ _ hv).1
+  obtain ⟨_,hsep,hgap⟩ := hprev hobs
+  have hstop : rs t < ps.prev1.winStart + 1/2 * knobs.syncWin :=
+    lt_of_not_ge (fun he => hgap k hk _ _ _ _ _ hv he (lt_of_not_ge h))
+  change now - 1/2 * knobs.syncWin < rs t at ht
+  exact .inr ⟨hobs,by linarith only [ht,hstop],
+    (hp hobs).2.2.2.2.2 k hk _ _ _ _ _ hv (by linarith only [ht,hsep,hs]) hstop⟩
+
+/-- The published edge keeps both eligible round-trip minima.
+In particular a later, slower reply cannot erase a recent fast one. -/
+def StoredRtt (knobs : TightKnobs ℝ) (ps : PeerSyncState ℝ) (e : AlgEdgeEst ℝ) : Prop :=
+  ps.cur.hasObs = true ∧ ps.cur.winStart ≤ e.refTime ∧
+  e.minRtt ≤ max knobs.rttFloor ps.cur.minRtt ∧
+  (ps.prev1.hasObs = true → e.refTime - knobs.syncWin ≤ ps.prev1.winStart →
+    e.minRtt ≤ max knobs.rttFloor ps.prev1.minRtt)
+
+theorem StoredRtt.le_of_recent {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
+    {knobs : TightKnobs ℝ} {p : UnifiedSpace H R} {la : ℕ+} {peer : H} {n k : ℕ}
+    {ps : PeerSyncState ℝ} {e : AlgEdgeEst ℝ} {t u v y z : Time}
+    (he : StoredRtt knobs ps e) (hcov : PeerSyncCov dep lookahead c knobs p la peer n ps)
+    (hv : ValidPongAt dep lookahead c knobs p la peer k t u v y z) (hk : k < n)
+    (ht : e.refTime - 1/2 * knobs.syncWin < ((unifiedWorld dep p).clock dep.sender).read t) :
+    let rs := ((unifiedWorld dep p).clock dep.sender).read
+    let rh := ((unifiedWorld dep p).clock peer).read
+    e.minRtt ≤ max knobs.rttFloor ((rh v - rs u) + (rs z - rh y)) := by
+  obtain ⟨ho,hs,hc,hp⟩ := he
+  rcases hcov.recent ho hs hv hk ht with h | ⟨hobs,hstart,h⟩
+  · exact hc.trans (max_le_max le_rfl h.2.2)
+  · exact (hp hobs hstart).trans (max_le_max le_rfl h.2.2)
 
 /-- **Step-independent** edge coverage & sharp offset-error property (`EdgeWinCov`):
 every `AlgEdgeEst` stored at `dep.sender` for `peer` satisfies:
 1. single-pong `baseRtt` lower bound on `e.minRtt`,
 2. the offset allowance from the sum of the two minima minus the propagation credit, and
-3. an open half-window in the preceding window on which every valid reply
-   bounds the selected minima, or no observation older than one window.
-   The interval is in sender-clock coordinates and covers the whole run. -/
+3. every valid reply in the open half-window ending at the edge's
+   own reference time bounds the selected minima. -/
 def EdgeWinCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
     (p : UnifiedSpace H R) (la : ℕ+) (peer : H) (e : AlgEdgeEst ℝ) : Prop :=
   let w := unifiedWorld dep p
@@ -263,19 +305,13 @@ def EdgeWinCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : 
           ≤ sumFB / 2 - propagationCredit dep p peer
             + (3 / 2) * hostPairClockRate dep p peer * knobs.syncWin
             + (3 / 2) * tp.syncSlopeCap * knobs.syncWin
-      ∧ ((∃ a : ℝ,
-            e.refTime - knobs.syncWin ≤ a
-            ∧ a + (1 / 2) * knobs.syncWin ≤ e.refTime
-            ∧ ∀ (k₁ k₂ : ℕ) (t₁ s₁₁ a₁₂ s₁₃ a₁₄ t₂ s₂₁ a₂₂ s₂₃ a₂₄ : Time),
-                ValidPongAt dep lookahead c knobs p la peer k₁ t₁ s₁₁ a₁₂ s₁₃ a₁₄ →
-                ValidPongAt dep lookahead c knobs p la peer k₂ t₂ s₂₁ a₂₂ s₂₃ a₂₄ →
-                a < rs t₁ → rs t₁ < a + (1 / 2) * knobs.syncWin →
-                a < rs t₂ → rs t₂ < a + (1 / 2) * knobs.syncWin →
-                sumFB ≤ (rh a₁₂ - rs s₁₁) + (rs a₂₄ - rh s₂₃) ∧
-                e.minRtt ≤ max knobs.rttFloor ((rh a₁₂ - rs s₁₁) + (rs a₁₄ - rh s₁₃)))
-         ∨ (∀ (k : ℕ) (t_ev s₁ a₂ s₃ a₄ : Time),
-              ValidPongAt dep lookahead c knobs p la peer k t_ev s₁ a₂ s₃ a₄ →
-              e.refTime - knobs.syncWin ≤ rs t_ev))
+      ∧ ∀ (k₁ k₂ : ℕ) (t₁ s₁₁ a₁₂ s₁₃ a₁₄ t₂ s₂₁ a₂₂ s₂₃ a₂₄ : Time),
+          ValidPongAt dep lookahead c knobs p la peer k₁ t₁ s₁₁ a₁₂ s₁₃ a₁₄ →
+          ValidPongAt dep lookahead c knobs p la peer k₂ t₂ s₂₁ a₂₂ s₂₃ a₂₄ →
+          e.refTime - (1 / 2) * knobs.syncWin < rs t₁ → rs t₁ < e.refTime →
+          e.refTime - (1 / 2) * knobs.syncWin < rs t₂ → rs t₂ < e.refTime →
+          sumFB ≤ (rh a₁₂ - rs s₁₁) + (rs a₂₄ - rh s₂₃) ∧
+          e.minRtt ≤ max knobs.rttFloor ((rh a₁₂ - rs s₁₁) + (rs a₁₄ - rh s₁₃))
 
 /-- **Step-independent** `AlgSyncInfo` coverage & `baseRtt ≤ syncBaseRttGate` property
 (`SyncInfoWinCov`): lifts `EdgeWinCov` across `syncInfoFor` into in-flight `.sync`/`.audio`
@@ -299,17 +335,12 @@ def SyncInfoWinCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knob
                 - propagationCredit dep p peer
                 + hostPairClockRate dep p peer * ((3 / 2) * knobs.syncWin + tp.fenceAge)
                 + (3 / 2) * tp.syncSlopeCap * knobs.syncWin
-          ∧ ∃ a : ℝ,
-                rs t_e - (3 / 2) * knobs.syncWin ≤ a
-                ∧ ((∃ k t u v y z, ValidPongAt dep lookahead c knobs p la peer k t u v y z ∧
-                    rs t < rs t_e - knobs.syncWin) → rs t_e - knobs.syncWin ≤ a)
-                ∧ a + (1 / 2) * knobs.syncWin ≤ rs t_e
-                ∧ ∀ (k₁ k₂ : ℕ) (t₁ s₁₁ a₁₂ s₁₃ a₁₄ t₂ s₂₁ a₂₂ s₂₃ a₂₄ : Time),
-                    ValidPongAt dep lookahead c knobs p la peer k₁ t₁ s₁₁ a₁₂ s₁₃ a₁₄ →
-                    ValidPongAt dep lookahead c knobs p la peer k₂ t₂ s₂₁ a₂₂ s₂₃ a₂₄ →
-                    a < rs t₁ → rs t₁ < a + (1 / 2) * knobs.syncWin →
-                    a < rs t₂ → rs t₂ < a + (1 / 2) * knobs.syncWin →
-                    sumFB ≤ (rh a₁₂ - rs s₁₁) + (rs a₂₄ - rh s₂₃)
+          ∧ ∀ (k₁ k₂ : ℕ) (t₁ s₁₁ a₁₂ s₁₃ a₁₄ t₂ s₂₁ a₂₂ s₂₃ a₂₄ : Time),
+              ValidPongAt dep lookahead c knobs p la peer k₁ t₁ s₁₁ a₁₂ s₁₃ a₁₄ →
+              ValidPongAt dep lookahead c knobs p la peer k₂ t₂ s₂₁ a₂₂ s₂₃ a₂₄ →
+              rs t_e - (1 / 2) * knobs.syncWin < rs t₁ → rs t₁ < rs t_e →
+              rs t_e - (1 / 2) * knobs.syncWin < rs t₂ → rs t₂ < rs t_e →
+              sumFB ≤ (rh a₁₂ - rs s₁₁) + (rs a₂₄ - rh s₂₃)
 
 /-- Lift `EdgeWinCov` through `syncInfoFor` into `SyncInfoWinCov` (also proving
 `baseRtt ≤ syncBaseRttGate`). -/
@@ -355,16 +386,8 @@ theorem syncInfoFor_winCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
       · exact syncInfoFor_offset_le dep p dst tp e hnow hte_read hage_nn hage_le hcap_nn hgate
           hsum_le hoff_e
       simp only [hte_read]
-      rcases hbranch with ⟨s,hl,hu,h⟩ | h
-      · exact ⟨s,by linarith only [hl,hk.syncWin_pos],fun _ => hl,hu,
-          fun k j t a b v z u d f g y hk' hj hl₁ hu₁ hl₂ hu₂ =>
-            (h k j t a b v z u d f g y hk' hj hl₁ hu₁ hl₂ hu₂).1⟩
-      -- If all observations are recent the preceding half is empty.
-      refine ⟨e.refTime - (3/2) * knobs.syncWin, le_rfl, ?_, by linarith only [hk.syncWin_pos],
-        fun k _ t a b v z _ _ _ _ _ hv _ _ hu _ _ => ?_⟩
-      · rintro ⟨k,t,u,v,y,z,hv,ht⟩
-        exact (ht.not_ge (h k t u v y z hv)).elim
-      exact False.elim (hu.not_ge (by linarith only [h k t a b v z hv]))
+      exact fun k j t a b v z u d f g y hk' hj hl₁ hu₁ hl₂ hu₂ =>
+        (hbranch k j t a b v z u d f g y hk' hj hl₁ hu₁ hl₂ hu₂).1
 
 /-- `applySync` preserves `SyncInfoWinCov` on `st.sync`. -/
 theorem applySync_winCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
@@ -402,7 +425,8 @@ private theorem updatePeerSync_mkEdge_winCov (dep : Deployment H R) (lookahead :
     let c1Fresh := c1.hasObs
       && AlgScalar.le c1.tMinF now && AlgScalar.le (sSub now c1.tMinF) ageCap
       && AlgScalar.le c1.tMinB now && AlgScalar.le (sSub now c1.tMinB) ageCap
-    let active := if useP12 then p1 else if c1Fresh then c1 else freshW
+    let active := if p1Fresh then (if c1Fresh then p1.combine c1 else p1)
+      else if c1Fresh then c1 else freshW
     let older := if useP12 then p2 else if p1Fresh then p1 else HalfSyncWin.empty
     let offCur := sMul (sQ 1 2) (sSub active.minF active.minB)
     let tCur := sMul (sQ 1 2) (sAdd active.tMinF active.tMinB)
@@ -416,12 +440,12 @@ private theorem updatePeerSync_mkEdge_winCov (dep : Deployment H R) (lookahead :
           clampSymK tp.syncSlopeCap (sDiv (sSub offCur offPrev) dt)
         else s0
       else s0
-    EdgeWinCov dep lookahead c knobs p la peer
-      ⟨sAdd offCur (sMul slope (sSub now tCur)), slope, now,
-       sMax knobs.rttFloor active.minRtt⟩ := by
+    let e : AlgEdgeEst ℝ := ⟨sAdd offCur (sMul slope (sSub now tCur)), slope, now,
+      sMax knobs.rttFloor active.minRtt⟩
+    EdgeWinCov dep lookahead c knobs p la peer e ∧ StoredRtt knobs ⟨p2,p1,c1⟩ e := by
   intro w now tp ageCap p1Fresh useP12 c1Fresh active older offCur tCur slope
   have hS_pos : 0 < knobs.syncWin := hk.syncWin_pos
-  obtain ⟨_, hp1c1, hc1c1, hcur, hp1_rel1, _, _, hcur1, hp11⟩ := hcov1
+  obtain ⟨hp1c1, hc1c1, hcur, hp1_rel1, _⟩ := id hcov1
   let rs := (w.clock dep.sender).read
   obtain ⟨j,hj,hjF,hjB⟩ := (hcur hcObs).2.1
   have hjnow : rs ((unifiedTightSolution dep lookahead c knobs).eventTime w la j) ≤ now := by
@@ -448,28 +472,37 @@ private theorem updatePeerSync_mkEdge_winCov (dep : Deployment H R) (lookahead :
     · exact clampSymK_abs_le hcap_nn _
     · change |(0 : ℝ)| ≤ tp.syncSlopeCap; simpa only [abs_zero] using hcap_nn
     · change |(0 : ℝ)| ≤ tp.syncSlopeCap; simpa only [abs_zero] using hcap_nn
-  have hact_data : GoodHalfWin dep p knobs peer active ∧ active.hasObs = true
-      ∧ HalfWinCov dep lookahead c knobs p la peer (n + 1) active
-      ∧ active.tMinF ≤ now ∧ now - active.tMinF ≤ (3 / 2) * knobs.syncWin
-      ∧ active.tMinB ≤ now ∧ now - active.tMinB ≤ (3 / 2) * knobs.syncWin := by
-    dsimp only [active]
-    by_cases hu : useP12 = true
-    · simp only [hu, ↓reduceIte]
-      dsimp only [useP12, p1Fresh] at hu; simp only [Bool.and_eq_true] at hu
-      obtain ⟨⟨⟨⟨⟨hobs, hf1⟩, hf2⟩, hb1⟩, hb2⟩, _⟩ := hu
-      refine ⟨hp1g, hobs, hp1c1, of_decide_eq_true hf1, ?_, of_decide_eq_true hb1, ?_⟩
-      · have h : now - p1.tMinF ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin :=
-          of_decide_eq_true hf2; linarith
-      · have h : now - p1.tMinB ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin :=
-          of_decide_eq_true hb2; linarith
-    · simp only [hu, hcFresh, ↓reduceIte]
-      exact ⟨hc1g, hcObs, hc1c1, hjF.trans hjnow, hf, hjB.trans hjnow, hb⟩
-  obtain ⟨hga, haobs, hacov, hf1, hf2, hb1, hb2⟩ := hact_data
-  have hbr_act : Real.exp (-maxClockLogRate)
-        * PathSample.baseRtt (extractHyper p.1) dep.sender peer
-        - (Real.exp (2 * maxClockLogRate) - 1) * knobs.maxReplyLag
-      ≤ max knobs.rttFloor active.minRtt :=
-    (hacov haobs).1.trans (le_max_right _ _)
+  have hpFresh (ho : p1.hasObs = true) (hr : now - knobs.syncWin ≤ p1.winStart) :
+      p1Fresh = true := by
+    obtain ⟨_,hsep,_⟩ := hp1_rel1 ho
+    have hu : p1.winStart + 1/2 * knobs.syncWin ≤ now := hsep.trans hc1_le
+    obtain ⟨_,ha,ha',hb₁,hb₁',_⟩ := hp1c1 ho
+    dsimp only [p1Fresh]
+    simp only [Bool.and_eq_true]
+    refine ⟨⟨⟨⟨ho,decide_eq_true (ha'.trans hu)⟩,decide_eq_true ?_⟩,
+      decide_eq_true (hb₁'.trans hu)⟩,decide_eq_true ?_⟩
+    · change now - p1.tMinF ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin
+      linarith only [hr,ha,hS_pos]
+    · change now - p1.tMinB ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin
+      linarith only [hr,hb₁,hS_pos]
+  have hcFresh' : FreshHalf dep p knobs peer now c1 := freshHalf_of_check hc1g hcFresh
+  let better := fun hw : HalfSyncWin ℝ => active.minF ≤ hw.minF ∧ active.minB ≤ hw.minB ∧
+    active.minRtt ≤ hw.minRtt
+  have hact : FreshHalf dep p knobs peer now active ∧
+      Real.exp (-maxClockLogRate) * PathSample.baseRtt (extractHyper p.1) dep.sender peer
+        - (Real.exp (2 * maxClockLogRate) - 1) * knobs.maxReplyLag ≤ active.minRtt ∧
+      better c1 ∧ (p1Fresh = true → better p1) := by
+    dsimp only [better,active]
+    rw [ite_eq_left hcFresh,ite_eq_left hcFresh]
+    split
+    · next hp =>
+      have hp' : FreshHalf dep p knobs peer now p1 := freshHalf_of_check hp1g hp
+      exact ⟨hp'.combine hcFresh', le_min (hp1c1 hp'.2.1).1 (hc1c1 hcObs).1,
+        ⟨min_le_right _ _,min_le_right _ _,min_le_right _ _⟩,
+        fun _ => ⟨min_le_left _ _,min_le_left _ _,min_le_left _ _⟩⟩
+    · next hp => exact ⟨hcFresh',(hc1c1 hcObs).1,⟨le_rfl,le_rfl,le_rfl⟩,fun h => (hp h).elim⟩
+  obtain ⟨⟨hga,haobs,hf1,hf2,hb1,hb2⟩,hbr,hcur',hprev'⟩ := hact
+  have hbr_act := hbr.trans (le_max_right knobs.rttFloor active.minRtt)
   obtain ⟨hsum_le, hoff_act⟩ := edgeOff_le_of_active_sumFB dep p knobs tp.syncSlopeCap hcap_nn
     peer (tNow := tNow) rfl active slope hga haobs hf1 hf2 hb1 hb2 hsl
   have hoff_rew : sAdd offCur (sMul slope (sSub now tCur))
@@ -479,80 +512,79 @@ private theorem updatePeerSync_mkEdge_winCov (dep : Deployment H R) (lookahead :
     change ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * (active.minF - active.minB)
       + slope * (now - ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * (active.tMinF + active.tMinB)) = _
     ring
+  refine ⟨?_,hcObs,hc1_le,max_le_max le_rfl hcur'.2.2,
+    fun ho hr => max_le_max le_rfl (hprev' (hpFresh ho hr)).2.2⟩
   refine ⟨hbr_act, tNow, rfl, active.minF + active.minB, hsum_le, ?_, ?_⟩
   · change |((w.clock peer).read tNow - (w.clock dep.sender).read tNow)
       - sAdd offCur (sMul slope (sSub now tCur))| ≤ _
     rw [hoff_rew]; exact hoff_act
-  · have before {k : ℕ} {t u v y z : Time}
+  · let rh := (w.clock peer).read
+    have cov {k : ℕ} {t u v y z : Time}
         (hv : ValidPongAt dep lookahead c knobs p la peer k t u v y z)
-        (ht : rs t < now) : k < n + 1 :=
-      Nat.lt_succ_of_lt (hv.step_lt_of_read_lt (by rw [hev_n]; exact ht))
-    by_cases recent : ∀ (k : ℕ) (t u v y z : Time),
-        ValidPongAt dep lookahead c knobs p la peer k t u v y z → now - knobs.syncWin ≤ rs t
-    · exact .inr recent
-    left
-    push Not at recent
-    obtain ⟨i,t₀,u₀,v₀,y₀,z₀,hv₀,hold⟩ := recent
-    have hi := before hv₀ (by linarith only [hold,hS_pos])
-    have hp1 : p1.hasObs = true := by
-      by_contra h
-      have hle := (hcur1 hcObs (Bool.eq_false_iff.mpr h) i hi _ _ _ _ _ hv₀).1
-      linarith only [hold,hle,hc1_lt,hS_pos]
-    obtain ⟨_,hsep,hgap⟩ := hp1_rel1 hp1
-    obtain ⟨a,hl,hu,hcover⟩ : ∃ a : ℝ, now - knobs.syncWin ≤ a ∧
-        a + (1/2) * knobs.syncWin ≤ now ∧
-        ∀ (k : ℕ) (t u v y z : Time),
-          ValidPongAt dep lookahead c knobs p la peer k t u v y z →
-          a < rs t → rs t < a + (1/2) * knobs.syncWin →
-          active.winStart ≤ rs t ∧ rs t < active.winStart + (1/2) * knobs.syncWin := by
-      by_cases hu : useP12 = true
-      · -- Slide the completed half to the right. No valid reply
-        -- lies between its end and the next rotation.
-        have heq : active = p1 := ite_eq_left hu
-        rw [heq]
-        refine ⟨c1.winStart - (1/2) * knobs.syncWin, by linarith only [hc1_lt],
-          by linarith only [hc1_le], fun k t u v y z hv hlo hhi => ?_⟩
-        rw [sub_add_cancel] at hhi
-        exact ⟨by linarith only [hsep,hlo], lt_of_not_ge
-          (fun he => hgap k (before hv (hhi.trans_le hc1_le)) t u v y z hv he hhi)⟩
-      -- With older observations, choosing the current half implies
-      -- that the previous half ended before the last half-window.
-      have heq : active = c1 := by simp only [active,hu,hcFresh,Bool.false_eq_true,↓reduceIte]
-      have hearly : p1.winStart < now - knobs.syncWin := by
-        by_contra! hre
-        have hp2 : p2.hasObs = true := by
-          by_contra hp
-          rcases hp11 hp1 (Bool.eq_false_iff.mpr hp) i hi _ _ _ _ _ hv₀ with h | h
-          · exact hold.not_ge (hre.trans h.1)
-          · linarith only [hold,h.1,hc1_lt,hS_pos]
-        apply hu
-        have hp1_le := hsep.trans hc1_le
-        obtain ⟨_,hF,hF',hB,hB',_⟩ := hp1c1 hp1
-        dsimp only [useP12,p1Fresh]
-        simp only [Bool.and_eq_true]
-        refine ⟨⟨⟨⟨⟨hp1,decide_eq_true (hF'.trans hp1_le)⟩,decide_eq_true ?_⟩,
-          decide_eq_true (hB'.trans hp1_le)⟩,decide_eq_true ?_⟩,hp2⟩
-        · change now - p1.tMinF ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin
-          linarith only [hre,hF,hS_pos]
-        · change now - p1.tMinB ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin
-          linarith only [hre,hB,hS_pos]
-      rw [heq]
-      refine ⟨now - (1/2) * knobs.syncWin, by linarith only [hS_pos],
-        (sub_add_cancel ..).le, fun k t u v y z hv hlo hhi => ?_⟩
-      rw [sub_add_cancel] at hhi
-      exact ⟨le_of_not_gt (hgap k (before hv hhi) t u v y z hv (by linarith only [hearly,hlo])),
-        hhi.trans hc1_lt⟩
-    refine ⟨a,hl,hu,fun k j t u v y z t' u' v' y' z' hv hv' ht ht' hj hj' => ?_⟩
-    have cov := (hacov haobs).2.2.2.2.2
-    obtain ⟨h₁,h₂⟩ := hcover k t u v y z hv ht ht'
-    obtain ⟨h₃,h₄⟩ := hcover j t' u' v' y' z' hv' hj hj'
-    obtain ⟨hF,_,hR⟩ := cov k (before hv (ht'.trans_le hu)) _ _ _ _ _ hv h₁ h₂
-    have hB := (cov j (before hv' (hj'.trans_le hu)) _ _ _ _ _ hv' h₃ h₄).2.1
-    exact ⟨add_le_add hF hB, max_le_max le_rfl hR⟩
+        (ht : now - 1/2 * knobs.syncWin < rs t) (hu : rs t < now) :
+        active.minF ≤ rh v - rs u ∧ active.minB ≤ rs z - rh y ∧
+          active.minRtt ≤ (rh v - rs u) + (rs z - rh y) := by
+      have hk' : k < n+1 :=
+        Nat.lt_succ_of_lt (hv.step_lt_of_read_lt (by rw [hev_n]; exact hu))
+      rcases hcov1.recent hcObs hc1_le hv hk' ht with h | ⟨ho,hr,h⟩
+      · exact ⟨hcur'.1.trans h.1,hcur'.2.1.trans h.2.1,hcur'.2.2.trans h.2.2⟩
+      · have hp := hprev' (hpFresh ho hr)
+        exact ⟨hp.1.trans h.1,hp.2.1.trans h.2.1,hp.2.2.trans h.2.2⟩
+    intro k j t u v y z t' u' v' y' z' hv hv' ht ht' hj hj'
+    obtain ⟨hF,_,hR⟩ := cov hv ht ht'
+    exact ⟨add_le_add hF (cov hv' hj hj').2.1,max_le_max le_rfl hR⟩
 
-/-- **Core step lemma (`updatePeerSync_winCov`):** when step `n` delivers a causally valid `.pong`
-from `peer` to `dep.sender`, `updatePeerSync` preserves `PeerSyncCov` to step `n + 1` AND every
-emitted `AlgEdgeEst` satisfies the step-independent `EdgeWinCov`! -/
+/-- Helper: advance `PeerSyncCov` from step `n` to `n + 1` when step `n` is NOT a valid pong
+arrival from `peer` to `dep.sender`, and `DueFrom` advances via `t_ev`. -/
+private theorem peerSyncCov_step_noPong (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (peer : H) (n : ℕ)
+    {t_ev : Time} {ps : PeerSyncState ℝ}
+    (hdue_n : ∀ {t_c : Time},
+      ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la
+          n).toState.DueFrom (unifiedWorld dep p) t_c → t_c ≤ t_ev)
+    (hdue_next : ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la
+        (n + 1)).toState.DueFrom (unifiedWorld dep p) t_ev)
+    (hno : ∀ t_ev' s₁ a₂ s₃ a₄,
+      ¬ ValidPongAt dep lookahead c knobs p la peer n t_ev' s₁ a₂ s₃ a₄)
+    (hcov : PeerSyncCov dep lookahead c knobs p la peer n ps) :
+    PeerSyncCov dep lookahead c knobs p la peer (n + 1) ps := by
+  obtain ⟨hp1, hc, hcd, hp1r, hnoc, hco⟩ := hcov
+  have hhw : ∀ hw, HalfWinCov dep lookahead c knobs p la peer n hw →
+      HalfWinCov dep lookahead c knobs p la peer (n + 1) hw := fun hw h hobs => by
+    obtain ⟨a, b, c1, d, e, hk⟩ := h hobs
+    refine ⟨a, b, c1, d, e, fun k hk' t_ev' s₁ a₂ s₃ a₄ hv => ?_⟩
+    rcases Nat.lt_succ_iff_lt_or_eq.mp hk' with hlt | rfl
+    · exact hk k hlt t_ev' s₁ a₂ s₃ a₄ hv
+    · exact False.elim (hno t_ev' s₁ a₂ s₃ a₄ hv)
+  refine ⟨hhw _ hp1, hhw _ hc,
+    fun hobs => by
+      obtain ⟨⟨t_c, htc, hd⟩, ⟨j,hj,hjF,hjB⟩, hlt_c⟩ := hcd hobs
+      refine ⟨⟨t_c, htc, dueFrom_mono_time' (hdue_n hd) hdue_next⟩,
+        ⟨j,Nat.lt_succ_of_lt hj,hjF,hjB⟩,
+        fun k hk' t_ev' s₁ a₂ s₃ a₄ hv => ?_⟩
+      rcases Nat.lt_succ_iff_lt_or_eq.mp hk' with hlt | rfl
+      · exact hlt_c k hlt t_ev' s₁ a₂ s₃ a₄ hv
+      · exact False.elim (hno t_ev' s₁ a₂ s₃ a₄ hv),
+    fun hobs => by
+      obtain ⟨h1, h2, h3⟩ := hp1r hobs
+      refine ⟨h1, h2, fun k hk' t_ev' s₁ a₂ s₃ a₄ hv => ?_⟩
+      rcases Nat.lt_succ_iff_lt_or_eq.mp hk' with hlt | rfl
+      · exact h3 k hlt t_ev' s₁ a₂ s₃ a₄ hv
+      · exact fun _ _ => hno t_ev' s₁ a₂ s₃ a₄ hv,
+    fun hf k hk' t_ev' s₁ a₂ s₃ a₄ hv => by
+      rcases Nat.lt_succ_iff_lt_or_eq.mp hk' with hlt | rfl
+      · exact hnoc hf k hlt t_ev' s₁ a₂ s₃ a₄ hv
+      · exact hno t_ev' s₁ a₂ s₃ a₄ hv,
+    fun h1 h2 k hk' t_ev' s₁ a₂ s₃ a₄ hv => by
+      rcases Nat.lt_succ_iff_lt_or_eq.mp hk' with hlt | rfl
+      · exact hco h1 h2 k hlt t_ev' s₁ a₂ s₃ a₄ hv
+      · exact False.elim (hno t_ev' s₁ a₂ s₃ a₄ hv)⟩
+
+-- Normalizing the two concrete outputs of updatePeerSync involves
+-- both directional timestamps and the membership of both stored halves.
+set_option maxHeartbeats 400000 in
+/-- A received pong preserves coverage and connects the published
+clock estimate to the post-step state. -/
 private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+)
     (peer : H) (n idx : ℕ) (m0 : InFlight H (AlgMsg H R ℝ × CodedSend))
@@ -576,8 +608,7 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
     (hdue_next : ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la
         (n + 1)).toState.DueFrom (unifiedWorld dep p) m0.arrival)
     {ps : PeerSyncState ℝ}
-    (hgood : GoodHalfWin dep p knobs peer ps.prev2
-      ∧ GoodHalfWin dep p knobs peer ps.prev1
+    (hgood : GoodHalfWin dep p knobs peer ps.prev1
       ∧ GoodHalfWin dep p knobs peer ps.cur)
     (hcov : PeerSyncCov dep lookahead c knobs p la peer n ps) :
     let w := unifiedWorld dep p
@@ -587,7 +618,8 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
     let res := updatePeerSync knobs tp.syncSlopeCap (rs m0.arrival)
       (rs s₁) (rh a₂) (rh s₃) (rs m0.reached) ps
     PeerSyncCov dep lookahead c knobs p la peer (n + 1) res.1
-    ∧ ∀ e, res.2 = some e → EdgeWinCov dep lookahead c knobs p la peer e := by
+    ∧ ∀ e, res.2 = some e → EdgeWinCov dep lookahead c knobs p la peer e ∧
+      StoredRtt knobs res.1 e := by
   intro w rs rh tp
   set σ := unifiedTightSolution dep lookahead c knobs
   change (σ.states w la n).inFlight[idx]? = some m0 at hget
@@ -610,93 +642,59 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
     intro t_c htc
     have h1 := dueFrom_le_of_mem_due' htc (earliest_spec _ _ _ he).1
     simpa only [State.key, hget, Option.map_some, Option.getD_some] using h1
-  have hsp_sym : PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) peer dep.sender
-      = 1 - PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer := by
-    have h := baseSplit_add_symm_sc (extractHyper p.1) (extractDyn p.2) dep.sender peer; linarith
-  have hbr_sym : PathSample.baseRtt (extractHyper p.1) peer dep.sender
-      = PathSample.baseRtt (extractHyper p.1) dep.sender peer :=
-    baseRtt_symm_sc (extractHyper p.1) peer dep.sender
-  obtain ⟨hp2c, hp1c, hcc, hcur_due, hp1_rel, hp2_rel, hno_cur, hcur_only, hp1_only⟩ := hcov
+  have readings : ∀ {t u v y z}, ValidPongAt dep lookahead c knobs p la peer n t u v y z →
+      rs t = now ∧ rs u = t1 ∧ rh v = t2 ∧ rh y = t3 ∧ rs z = t4 := by
+    as_aux_lemma =>
+      intro t_ev' s₁' a₂' s₃' a₄' hv
+      obtain ⟨idx', m', he', hget', _, _, harr', hreach', hmsg', _⟩ := hv
+      rw [he] at he'; injection he' with hdu; injection hdu with hidx; subst hidx
+      rw [hget] at hget'; injection hget' with hm'; subst hm'
+      rw [hmsg] at hmsg'; injection hmsg' with h1' h2' h3'
+      have h1e : rs s₁' = t1 := h1'.symm; have h2e : rh a₂' = t2 := h2'.symm
+      have h3e : rh s₃' = t3 := h3'.symm; have h4e : rs a₄' = t4 := hreach' ▸ rfl
+      have hne : rs t_ev' = now := harr' ▸ rfl
+      exact ⟨hne,h1e,h2e,h3e,h4e⟩
   by_cases hbad : (AlgScalar.lt replyLag s0 || AlgScalar.lt knobs.maxReplyLag replyLag
       || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
       || AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1)
       || AlgScalar.lt rtt (minPongRtt replyLag) || AlgScalar.lt maxRtt rtt) = true
-  · -- Invalid pong at step `n`: `ValidPongAt` cannot hold at step `n`, so `k < n + 1 → k < n`!
+  · -- Rejected replies leave the published estimate unchanged.
     rw [ite_eq_left hbad]
     have hnot_val : ∀ t_ev' s₁' a₂' s₃' a₄',
         ¬ ValidPongAt dep lookahead c knobs p la peer n t_ev' s₁' a₂' s₃' a₄' := by
-      intro t_ev' s₁' a₂' s₃' a₄' hv
-      obtain ⟨idx', m', he', hget', _, _, harr', hreach', hmsg', _, _, _, _,
-        hl0, hlm, ht14', ht4n', hnt1', hr0', hrm'⟩ := hv
-      rw [he] at he'; injection he' with hdu; injection hdu with hidx; subst hidx
-      rw [hget] at hget'; injection hget' with hm'; subst hm'
-      rw [hmsg] at hmsg'; injection hmsg' with h1' h2' h3'
-      have h1e : ((unifiedWorld dep p).clock dep.sender).read s₁' = t1 := h1'.symm
-      have h2e : ((unifiedWorld dep p).clock peer).read a₂' = t2 := h2'.symm
-      have h3e : ((unifiedWorld dep p).clock peer).read s₃' = t3 := h3'.symm
-      have h4e : ((unifiedWorld dep p).clock dep.sender).read a₄' = t4 := hreach' ▸ rfl
-      have hne : ((unifiedWorld dep p).clock dep.sender).read t_ev' = now := harr' ▸ rfl
-      rw [h2e, h3e] at hl0 hlm
-      rw [h1e, h4e] at ht14'
-      rw [h4e, hne] at ht4n'
-      rw [h1e, hne] at hnt1'
-      rw [h1e, h2e, h3e, h4e] at hr0' hrm'
-      have hf : (AlgScalar.lt replyLag s0 || AlgScalar.lt knobs.maxReplyLag replyLag
-          || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
-          || AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1)
-          || AlgScalar.lt rtt (minPongRtt replyLag) || AlgScalar.lt maxRtt rtt) = false := by
-        simp only [Bool.or_eq_false_iff]
-        dsimp only [replyLag, fwd, bwd, rtt, maxRtt]
-        refine ⟨⟨⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩
-        · exact decide_eq_false (not_lt.mpr (by change (0 : ℝ) ≤ t3 - t2; linarith only [hl0]))
-        · exact decide_eq_false (not_lt.mpr (by change t3 - t2 ≤ knobs.maxReplyLag; linarith only [hlm]))
-        · exact decide_eq_false (not_lt.mpr (by change t1 ≤ t4; linarith only [ht14']))
-        · exact decide_eq_false (not_lt.mpr (by change t4 ≤ now; linarith only [ht4n']))
-        · exact decide_eq_false (not_lt.mpr (by
-            change now - t1 ≤ ((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ) * knobs.syncWin
-            norm_num; linarith only [hnt1']))
-        · exact decide_eq_false (not_lt.mpr hr0')
-        · exact decide_eq_false (not_lt.mpr (by
-            change (t2 - t1) + (t4 - t3) ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * knobs.maxLat
-            norm_num; linarith only [hrm']))
-      rw [hf] at hbad; cases hbad
-    have hhw_adv : ∀ hw, HalfWinCov dep lookahead c knobs p la peer n hw →
-        HalfWinCov dep lookahead c knobs p la peer (n + 1) hw := fun hw hhw hobs => by
-      obtain ⟨hb, hf1, hf2, hb1, hb2, hcov_k⟩ := hhw hobs
-      refine ⟨hb, hf1, hf2, hb1, hb2, fun k hk t_ev' s₁' a₂' s₃' a₄' hv => ?_⟩
-      rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
-      · exact hcov_k k hlt t_ev' s₁' a₂' s₃' a₄' hv
-      · exact False.elim (hnot_val t_ev' s₁' a₂' s₃' a₄' hv)
-    refine ⟨⟨hhw_adv _ hp2c, hhw_adv _ hp1c, hhw_adv _ hcc,
-      fun hobs => by
-        obtain ⟨⟨t_c, htc, hd⟩, ⟨j,hj,hjF,hjB⟩, hlt_c⟩ := hcur_due hobs
-        refine ⟨⟨t_c, htc, dueFrom_mono_time' (hdue_n hd) hdue_next⟩,
-          ⟨j,Nat.lt_succ_of_lt hj,hjF,hjB⟩,
-          fun k hk t_ev' s₁' a₂' s₃' a₄' hv => ?_⟩
-        rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
-        · exact hlt_c k hlt t_ev' s₁' a₂' s₃' a₄' hv
-        · exact False.elim (hnot_val t_ev' s₁' a₂' s₃' a₄' hv),
-      fun hobs => by
-        obtain ⟨hc, hle, hgap⟩ := hp1_rel hobs
-        refine ⟨hc, hle, fun k hk t_ev' s₁' a₂' s₃' a₄' hv => ?_⟩
-        rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
-        · exact hgap k hlt t_ev' s₁' a₂' s₃' a₄' hv
-        · exact fun _ _ => hnot_val t_ev' s₁' a₂' s₃' a₄' hv,
-      hp2_rel,
-      fun hc k hk t_ev' s₁' a₂' s₃' a₄' hv => by
-        rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
-        · exact hno_cur hc k hlt t_ev' s₁' a₂' s₃' a₄' hv
-        · exact hnot_val t_ev' s₁' a₂' s₃' a₄' hv,
-      fun hc hp1 k hk t_ev' s₁' a₂' s₃' a₄' hv => by
-        rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
-        · exact hcur_only hc hp1 k hlt t_ev' s₁' a₂' s₃' a₄' hv
-        · exact False.elim (hnot_val t_ev' s₁' a₂' s₃' a₄' hv),
-      fun hp1 hp2 k hk t_ev' s₁' a₂' s₃' a₄' hv => by
-        rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
-        · exact hp1_only hp1 hp2 k hlt t_ev' s₁' a₂' s₃' a₄' hv
-        · exact False.elim (hnot_val t_ev' s₁' a₂' s₃' a₄' hv)⟩,
-      fun _ h => by cases h⟩
-  · -- Valid pong at step `n`!
+      as_aux_lemma =>
+        intro t_ev' s₁' a₂' s₃' a₄' hv
+        obtain ⟨hne,h1e,h2e,h3e,h4e⟩ := readings hv
+        obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,hl0,hlm,ht14',ht4n',hnt1',hr0',hrm'⟩ := hv
+        dsimp only [rs,rh] at hne h1e h2e h3e h4e
+        rw [h2e, h3e] at hl0 hlm
+        rw [h1e, h4e] at ht14'
+        rw [h4e, hne] at ht4n'
+        rw [h1e, hne] at hnt1'
+        rw [h1e, h2e, h3e, h4e] at hr0' hrm'
+        have hf : (AlgScalar.lt replyLag s0 || AlgScalar.lt knobs.maxReplyLag replyLag
+            || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
+            || AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1)
+            || AlgScalar.lt rtt (minPongRtt replyLag) || AlgScalar.lt maxRtt rtt) = false := by
+          simp only [Bool.or_eq_false_iff]
+          dsimp only [replyLag, fwd, bwd, rtt, maxRtt]
+          refine ⟨⟨⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩
+          · exact decide_eq_false (not_lt.mpr hl0)
+          · exact decide_eq_false (not_lt.mpr hlm)
+          · exact decide_eq_false (not_lt.mpr ht14')
+          · exact decide_eq_false (not_lt.mpr ht4n')
+          · exact decide_eq_false (not_lt.mpr (by
+              change now - t1 ≤ ((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ) * knobs.syncWin
+              norm_num; linarith only [hnt1']))
+          · exact decide_eq_false (not_lt.mpr hr0')
+          · exact decide_eq_false (not_lt.mpr (by
+              change (t2 - t1) + (t4 - t3) ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * knobs.maxLat
+              norm_num; linarith only [hrm']))
+        rw [hf] at hbad; cases hbad
+    exact ⟨peerSyncCov_step_noPong dep lookahead c knobs p la peer n
+      hdue_n hdue_next hnot_val hcov,fun _ h => by cases h⟩
+  · -- Valid pong at step `n`.
+    obtain ⟨hp1c, hcc, hcur_due, hp1_rel, hno_cur, hcur_only⟩ := hcov
     have hbf : (AlgScalar.lt replyLag s0 || AlgScalar.lt knobs.maxReplyLag replyLag
         || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
         || AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1)
@@ -728,13 +726,7 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
         rs t_ev' = now ∧ rh a₂' - rs s₁' = fwd ∧ rs a₄' - rh s₃' = bwd
           ∧ (rh a₂' - rs s₁') + (rs a₄' - rh s₃') = rtt := by
       intro t_ev' s₁' a₂' s₃' a₄' hv
-      obtain ⟨idx', m', he', hget', _, _, harr', hreach', hmsg', _⟩ := hv
-      rw [he] at he'; injection he' with hdu; injection hdu with hidx; subst hidx
-      rw [hget] at hget'; injection hget' with hm'; subst hm'
-      rw [hmsg] at hmsg'; injection hmsg' with h1' h2' h3'
-      have h1e : rs s₁' = t1 := h1'.symm; have h2e : rh a₂' = t2 := h2'.symm
-      have h3e : rh s₃' = t3 := h3'.symm; have h4e : rs a₄' = t4 := hreach' ▸ rfl
-      have hne : rs t_ev' = now := harr' ▸ rfl
+      obtain ⟨hne,h1e,h2e,h3e,h4e⟩ := readings hv
       exact ⟨hne, by rw [h2e, h1e]; rfl, by rw [h4e, h3e]; rfl, by rw [h2e, h1e, h4e, h3e]; rfl⟩
     have hrttLimit : rtt ≤ probeRttLimit knobs :=
       rtt_le_probeRttLimit_of_accept (t2 := t2) (t3 := t3) hl0' ht4now hnow_t1 hrm
@@ -786,46 +778,33 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
               exact ((ht.trans_le hle).not_ge hlo).elim
             · obtain ⟨_,hfe,hbe,hre⟩ := hstep_n_eq hv
               exact ⟨hfe.ge,hbe.ge,hre.ge⟩⟩
-      have hp2_bound : ps.prev1.hasObs = true →
-          ps.prev1.winStart + (1 / 2) * knobs.syncWin ≤ now := fun hp1 => by
-        obtain ⟨hc, hle, _⟩ := hp1_rel hp1
-        have hcur_le : ps.cur.winStart ≤ now := by
-          obtain ⟨⟨t_c, htc, hd⟩, _⟩ := hcur_due hc
-          exact htc ▸ (w.clock dep.sender).strictMono.monotone (hdue_n hd)
-        linarith
       have hcov_next : PeerSyncCov dep lookahead c knobs p la peer (n + 1)
           ⟨ps.prev1, ps.cur, freshW⟩ := by
-        refine ⟨hclosed_cov _ hp1c hp2_bound, hclosed_cov _ hcc hp1_bound, hfresh_cov,
-          fun _ => ⟨⟨m0.arrival, rfl, hdue_next⟩,
-            ⟨n,Nat.lt_succ_self _,by rw [hev_n]; exact ht14.trans ht4now, by rw [hev_n]; exact ht4now⟩,
-            fun k hk t_ev' s₁' a₂' s₃' a₄' hv => by
-            have hle_ev : t_ev' ≤ m0.arrival := by
-              rw [← hv.eventTime_eq, ← hev_n]
-              exact CodedSolution.eventTime_mono σ w la (Nat.lt_succ_iff.mp hk)
-            have hle_rs : rs t_ev' ≤ now := (w.clock dep.sender).strictMono.monotone hle_ev
-            dsimp only [freshW]; linarith⟩,
-          fun hc => ⟨rfl, hp1_bound hc, fun k hk t_ev' s₁' a₂' s₃' a₄' hv hlo hhi => by
-            rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
-            · have hlt_c := (hcur_due hc).2.2 k hlt t_ev' s₁' a₂' s₃' a₄' hv
-              linarith
-            · have hne := (hstep_n_eq hv).1; dsimp only [freshW] at hhi; linarith⟩,
-          fun hp1 => ⟨(hp1_rel hp1).1, (hp1_rel hp1).2.1⟩,
-          fun hf => by simp [freshW] at hf,
-          fun _ hc_f k hk t_ev' s₁' a₂' s₃' a₄' hv => by
-            rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
-            · exact False.elim (hno_cur hc_f k hlt t_ev' s₁' a₂' s₃' a₄' hv)
-            · have hne : ((unifiedWorld dep p).clock dep.sender).read t_ev' = now := (hstep_n_eq hv).1
-              dsimp only [freshW]; rw [hne]; exact ⟨le_rfl, by linarith⟩,
-          fun hc hp1_f k hk t_ev' s₁' a₂' s₃' a₄' hv => by
-            rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
-            · exact Or.inl (hcur_only hc hp1_f k hlt t_ev' s₁' a₂' s₃' a₄' hv)
-            · have hne : ((unifiedWorld dep p).clock dep.sender).read t_ev' = now := (hstep_n_eq hv).1
-              dsimp only [freshW]; rw [hne]
-              exact Or.inr ⟨le_rfl, by linarith⟩⟩
+        as_aux_lemma =>
+          refine ⟨hclosed_cov _ hcc hp1_bound, hfresh_cov,
+            fun _ => ⟨⟨m0.arrival, rfl, hdue_next⟩,
+              ⟨n,Nat.lt_succ_self _,by rw [hev_n]; exact ht14.trans ht4now, by rw [hev_n]; exact ht4now⟩,
+              fun k hk t_ev' s₁' a₂' s₃' a₄' hv => by
+              have hle_ev : t_ev' ≤ m0.arrival := by
+                rw [← hv.eventTime_eq, ← hev_n]
+                exact CodedSolution.eventTime_mono σ w la (Nat.lt_succ_iff.mp hk)
+              have hle_rs : rs t_ev' ≤ now := (w.clock dep.sender).strictMono.monotone hle_ev
+              dsimp only [freshW]; linarith⟩,
+            fun hc => ⟨rfl, hp1_bound hc, fun k hk t_ev' s₁' a₂' s₃' a₄' hv hlo hhi => by
+              rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
+              · have hlt_c := (hcur_due hc).2.2 k hlt t_ev' s₁' a₂' s₃' a₄' hv
+                linarith
+              · have hne := (hstep_n_eq hv).1; dsimp only [freshW] at hhi; linarith⟩,
+            fun hf => by simp [freshW] at hf,
+            fun _ hc_f k hk t_ev' s₁' a₂' s₃' a₄' hv => by
+              rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
+              · exact False.elim (hno_cur hc_f k hlt t_ev' s₁' a₂' s₃' a₄' hv)
+              · have hne : ((unifiedWorld dep p).clock dep.sender).read t_ev' = now := (hstep_n_eq hv).1
+                dsimp only [freshW]; rw [hne]; exact ⟨le_rfl, by linarith⟩⟩
       exact ⟨hcov_next, fun e he => by
         injection he with heq; subst heq
         exact updatePeerSync_mkEdge_winCov dep lookahead c hk p la peer n hev_n
-          ps.prev1 ps.cur freshW freshW rfl hgood.2.2 hfresh_good hcov_next
+          ps.prev1 ps.cur freshW freshW rfl hgood.2 hfresh_good hcov_next
           le_rfl (by linarith only [hS_pos])⟩
     · -- `rotate = false`: update `ps.cur` in place!
       have hrf : (!ps.cur.hasObs
@@ -851,10 +830,6 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
       have hp1_bound : ps.prev1.hasObs = true →
           ps.prev1.winStart + (1 / 2) * knobs.syncWin ≤ now := fun hp1 =>
         (hp1_rel hp1).2.1.trans hcur_le_now
-      have hp2_bound : ps.prev2.hasObs = true →
-          ps.prev2.winStart + (1 / 2) * knobs.syncWin ≤ now := fun hp2 => by
-        obtain ⟨hp1, h21⟩ := hp2_rel hp2
-        exact h21.trans ((hp1_bound hp1).trans' (by linarith only [hS_pos]))
       let c0 := ps.cur
       let fp : ℝ × ℝ := if AlgScalar.lt fwd c0.minF then (fwd, t1) else (c0.minF, c0.tMinF)
       let bp : ℝ × ℝ := if AlgScalar.lt bwd c0.minB then (bwd, t4) else (c0.minB, c0.tMinB)
@@ -882,7 +857,7 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
         · exact ⟨(of_decide_eq_true h).le, le_rfl⟩
         · exact ⟨le_rfl, not_lt.mp fun hlt => h (decide_eq_true hlt)⟩
       have hc1_good : GoodHalfWin dep p knobs peer c1 := fun _ => by
-        obtain ⟨hsum, hrM', hF, hB⟩ := hgood.2.2 hcur_obs
+        obtain ⟨hsum, hrM', hF, hB⟩ := hgood.2 hcur_obs
         have hnr_eq : nr = min c0.minRtt rtt := rfl
         have hrtt_eq : rtt = fwd + bwd := rfl
         dsimp only [c1]
@@ -914,34 +889,29 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
           exact ⟨hfe ▸ hnf_le.2, hbe ▸ hnb_le.2, hre ▸ min_le_right _ _⟩
       have hcov_next : PeerSyncCov dep lookahead c knobs p la peer (n + 1)
           ⟨ps.prev2, ps.prev1, c1⟩ := by
-        refine ⟨hclosed_cov _ hp2c hp2_bound, hclosed_cov _ hp1c hp1_bound, hc1_cov,
-          fun _ => ⟨⟨t_c, htc_read, dueFrom_mono_time' (hdue_n htc_due) hdue_next⟩,
-            ⟨n,Nat.lt_succ_self _,by rw [hev_n]; exact hcf, by rw [hev_n]; exact hcb⟩,
-            fun k hk t_ev' s₁' a₂' s₃' a₄' hv => by
+        as_aux_lemma =>
+          refine ⟨hclosed_cov _ hp1c hp1_bound, hc1_cov,
+            fun _ => ⟨⟨t_c, htc_read, dueFrom_mono_time' (hdue_n htc_due) hdue_next⟩,
+              ⟨n,Nat.lt_succ_self _,by rw [hev_n]; exact hcf, by rw [hev_n]; exact hcb⟩,
+              fun k hk t_ev' s₁' a₂' s₃' a₄' hv => by
+                rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
+                · exact hcur_lt k hlt t_ev' s₁' a₂' s₃' a₄' hv
+                · have hne : ((unifiedWorld dep p).clock dep.sender).read t_ev' = now := (hstep_n_eq hv).1
+                  rw [hne]; exact hnow_lt⟩,
+            fun hp1 => ⟨hcur_obs, (hp1_rel hp1).2.1, fun k hk t_ev' s₁' a₂' s₃' a₄' hv hlo hhi => by
               rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
-              · exact hcur_lt k hlt t_ev' s₁' a₂' s₃' a₄' hv
+              · exact (hp1_rel hp1).2.2 k hlt t_ev' s₁' a₂' s₃' a₄' hv hlo hhi
+              · have hne := (hstep_n_eq hv).1; dsimp only [c1] at hhi; linarith only [hne, hcur_le_now, hhi]⟩,
+            fun hf => (by change ps.cur.hasObs = false at hf; rw [hcur_obs] at hf; cases hf),
+            fun _ hp1_f k hk t_ev' s₁' a₂' s₃' a₄' hv => by
+              rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
+              · exact hcur_only hcur_obs hp1_f k hlt t_ev' s₁' a₂' s₃' a₄' hv
               · have hne : ((unifiedWorld dep p).clock dep.sender).read t_ev' = now := (hstep_n_eq hv).1
-                rw [hne]; exact hnow_lt⟩,
-          fun hp1 => ⟨hcur_obs, (hp1_rel hp1).2.1, fun k hk t_ev' s₁' a₂' s₃' a₄' hv hlo hhi => by
-            rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
-            · exact (hp1_rel hp1).2.2 k hlt t_ev' s₁' a₂' s₃' a₄' hv hlo hhi
-            · have hne := (hstep_n_eq hv).1; dsimp only [c1] at hhi; linarith only [hne, hcur_le_now, hhi]⟩,
-          hp2_rel,
-          fun hf => (by change ps.cur.hasObs = false at hf; rw [hcur_obs] at hf; cases hf),
-          fun _ hp1_f k hk t_ev' s₁' a₂' s₃' a₄' hv => by
-            rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
-            · exact hcur_only hcur_obs hp1_f k hlt t_ev' s₁' a₂' s₃' a₄' hv
-            · have hne : ((unifiedWorld dep p).clock dep.sender).read t_ev' = now := (hstep_n_eq hv).1
-              rw [hne]; exact ⟨hcur_le_now, hnow_lt⟩,
-          fun hp1 hp2_f k hk t_ev' s₁' a₂' s₃' a₄' hv => by
-            rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
-            · exact hp1_only hp1 hp2_f k hlt t_ev' s₁' a₂' s₃' a₄' hv
-            · have hne : ((unifiedWorld dep p).clock dep.sender).read t_ev' = now := (hstep_n_eq hv).1
-              rw [hne]; exact Or.inr ⟨hcur_le_now, hnow_lt⟩⟩
+                rw [hne]; exact ⟨hcur_le_now, hnow_lt⟩⟩
       exact ⟨hcov_next, fun e he => by
         injection he with heq; subst heq
         exact updatePeerSync_mkEdge_winCov dep lookahead c hk p la peer n hev_n
-          ps.prev2 ps.prev1 c1 freshW hcur_obs hgood.2.1 hc1_good hcov_next
+          ps.prev2 ps.prev1 c1 freshW hcur_obs hgood.1 hc1_good hcov_next
           hcur_le_now hnow_lt⟩
 
 /-- Lightweight 4-field inductive run invariant (`TightSyncWinInv`) layering closed half-window
@@ -956,7 +926,10 @@ structure TightSyncWinInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights
     ∀ peer e,
       lookupEdge (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).edges
         peer = some e →
-      EdgeWinCov dep lookahead c knobs p la peer e
+      EdgeWinCov dep lookahead c knobs p la peer e ∧
+        StoredRtt knobs
+          (assocGet (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).peerSync
+            peer PeerSyncState.empty) e
   inFlight_sync_cov :
     ∀ m ∈ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).inFlight,
       (∀ info, m.contents.1 = .sync info →
@@ -968,56 +941,15 @@ structure TightSyncWinInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights
       (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la h n).sync = some info →
       SyncInfoWinCov dep lookahead c knobs p la h info
 
-/-- Helper: advance `PeerSyncCov` from step `n` to `n + 1` when step `n` is NOT a valid pong
-arrival from `peer` to `dep.sender`, and `DueFrom` advances via `t_ev`. -/
-private theorem peerSyncCov_step_noPong (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (peer : H) (n : ℕ)
-    {t_ev : Time} {ps : PeerSyncState ℝ}
-    (hdue_n : ∀ {t_c : Time},
-      ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la
-          n).toState.DueFrom (unifiedWorld dep p) t_c → t_c ≤ t_ev)
-    (hdue_next : ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la
-        (n + 1)).toState.DueFrom (unifiedWorld dep p) t_ev)
-    (hno : ∀ t_ev' s₁ a₂ s₃ a₄,
-      ¬ ValidPongAt dep lookahead c knobs p la peer n t_ev' s₁ a₂ s₃ a₄)
-    (hcov : PeerSyncCov dep lookahead c knobs p la peer n ps) :
-    PeerSyncCov dep lookahead c knobs p la peer (n + 1) ps := by
-  obtain ⟨hp2, hp1, hc, hcd, hp1r, hp2r, hnoc, hco, hp1o⟩ := hcov
-  have hhw : ∀ hw, HalfWinCov dep lookahead c knobs p la peer n hw →
-      HalfWinCov dep lookahead c knobs p la peer (n + 1) hw := fun hw h hobs => by
-    obtain ⟨a, b, c1, d, e, hk⟩ := h hobs
-    refine ⟨a, b, c1, d, e, fun k hk' t_ev' s₁ a₂ s₃ a₄ hv => ?_⟩
-    rcases Nat.lt_succ_iff_lt_or_eq.mp hk' with hlt | rfl
-    · exact hk k hlt t_ev' s₁ a₂ s₃ a₄ hv
-    · exact False.elim (hno t_ev' s₁ a₂ s₃ a₄ hv)
-  refine ⟨hhw _ hp2, hhw _ hp1, hhw _ hc,
-    fun hobs => by
-      obtain ⟨⟨t_c, htc, hd⟩, ⟨j,hj,hjF,hjB⟩, hlt_c⟩ := hcd hobs
-      refine ⟨⟨t_c, htc, dueFrom_mono_time' (hdue_n hd) hdue_next⟩,
-        ⟨j,Nat.lt_succ_of_lt hj,hjF,hjB⟩,
-        fun k hk' t_ev' s₁ a₂ s₃ a₄ hv => ?_⟩
-      rcases Nat.lt_succ_iff_lt_or_eq.mp hk' with hlt | rfl
-      · exact hlt_c k hlt t_ev' s₁ a₂ s₃ a₄ hv
-      · exact False.elim (hno t_ev' s₁ a₂ s₃ a₄ hv),
-    fun hobs => by
-      obtain ⟨h1, h2, h3⟩ := hp1r hobs
-      refine ⟨h1, h2, fun k hk' t_ev' s₁ a₂ s₃ a₄ hv => ?_⟩
-      rcases Nat.lt_succ_iff_lt_or_eq.mp hk' with hlt | rfl
-      · exact h3 k hlt t_ev' s₁ a₂ s₃ a₄ hv
-      · exact fun _ _ => hno t_ev' s₁ a₂ s₃ a₄ hv,
-    hp2r,
-    fun hf k hk' t_ev' s₁ a₂ s₃ a₄ hv => by
-      rcases Nat.lt_succ_iff_lt_or_eq.mp hk' with hlt | rfl
-      · exact hnoc hf k hlt t_ev' s₁ a₂ s₃ a₄ hv
-      · exact hno t_ev' s₁ a₂ s₃ a₄ hv,
-    fun h1 h2 k hk' t_ev' s₁ a₂ s₃ a₄ hv => by
-      rcases Nat.lt_succ_iff_lt_or_eq.mp hk' with hlt | rfl
-      · exact hco h1 h2 k hlt t_ev' s₁ a₂ s₃ a₄ hv
-      · exact False.elim (hno t_ev' s₁ a₂ s₃ a₄ hv),
-    fun h1 h2 k hk' t_ev' s₁ a₂ s₃ a₄ hv => by
-      rcases Nat.lt_succ_iff_lt_or_eq.mp hk' with hlt | rfl
-      · exact hp1o h1 h2 k hlt t_ev' s₁ a₂ s₃ a₄ hv
-      · exact False.elim (hno t_ev' s₁ a₂ s₃ a₄ hv)⟩
+omit pop [TimingSupport pop] in
+private theorem unchanged_of_none {kn : TightKnobs ℝ} {s now t₁ t₂ t₃ t₄ : ℝ}
+    {ps : PeerSyncState ℝ} (h : (updatePeerSync kn s now t₁ t₂ t₃ t₄ ps).2 = none) :
+    (updatePeerSync kn s now t₁ t₂ t₃ t₄ ps).1 = ps := by
+  unfold updatePeerSync at h ⊢
+  dsimp only at h ⊢
+  split
+  · rfl
+  · next hbad => rw [ite_eq_right hbad] at h; cases h
 
 /-- Helper: advance `TightSyncWinInv` across a no-op step (`σ.states w la (n + 1) = σ.states w la n`)
 when no valid pong is delivered at step `n`. -/
@@ -1035,7 +967,7 @@ private theorem tightSyncWinInv_of_states_eq (dep : Deployment H R) (lookahead :
   refine
     { peerSync_cov := fun peer => by
         rw [hst dep.sender]
-        obtain ⟨hp2, hp1, hc, hcd, hp1r, hp2r, hnoc, hco, hp1o⟩ := ih.peerSync_cov peer
+        obtain ⟨hp1, hc, hcd, hp1r, hnoc, hco⟩ := ih.peerSync_cov peer
         have hhw : ∀ hw, HalfWinCov dep lookahead c knobs p la peer n hw →
             HalfWinCov dep lookahead c knobs p la peer (n + 1) hw := fun hw h hobs => by
           obtain ⟨a, b, c1, d, e, hk'⟩ := h hobs
@@ -1043,7 +975,7 @@ private theorem tightSyncWinInv_of_states_eq (dep : Deployment H R) (lookahead :
           rcases Nat.lt_succ_iff_lt_or_eq.mp hlt with h1 | rfl
           · exact hk' k h1 t_ev' s₁ a₂ s₃ a₄ hv
           · exact False.elim (hno peer t_ev' s₁ a₂ s₃ a₄ hv)
-        refine ⟨hhw _ hp2, hhw _ hp1, hhw _ hc,
+        refine ⟨hhw _ hp1, hhw _ hc,
           fun hobs => by
             obtain ⟨⟨t_c, htc, hd⟩, ⟨j,hj,hjF,hjB⟩, hlt_c⟩ := hcd hobs
             refine ⟨⟨t_c, htc, by rwa [hsame]⟩, ⟨j,Nat.lt_succ_of_lt hj,hjF,hjB⟩,
@@ -1057,7 +989,6 @@ private theorem tightSyncWinInv_of_states_eq (dep : Deployment H R) (lookahead :
             rcases Nat.lt_succ_iff_lt_or_eq.mp hlt with h1' | rfl
             · exact h3 k h1' t_ev' s₁ a₂ s₃ a₄ hv
             · exact fun _ _ => hno peer t_ev' s₁ a₂ s₃ a₄ hv,
-          hp2r,
           fun hf k hlt t_ev' s₁ a₂ s₃ a₄ hv => by
             rcases Nat.lt_succ_iff_lt_or_eq.mp hlt with h1 | rfl
             · exact hnoc hf k h1 t_ev' s₁ a₂ s₃ a₄ hv
@@ -1065,12 +996,8 @@ private theorem tightSyncWinInv_of_states_eq (dep : Deployment H R) (lookahead :
           fun h1 h2 k hlt t_ev' s₁ a₂ s₃ a₄ hv => by
             rcases Nat.lt_succ_iff_lt_or_eq.mp hlt with h1' | rfl
             · exact hco h1 h2 k h1' t_ev' s₁ a₂ s₃ a₄ hv
-            · exact False.elim (hno peer t_ev' s₁ a₂ s₃ a₄ hv),
-          fun h1 h2 k hlt t_ev' s₁ a₂ s₃ a₄ hv => by
-            rcases Nat.lt_succ_iff_lt_or_eq.mp hlt with h1' | rfl
-            · exact hp1o h1 h2 k h1' t_ev' s₁ a₂ s₃ a₄ hv
             · exact False.elim (hno peer t_ev' s₁ a₂ s₃ a₄ hv)⟩
-      edges_cov := fun peer ed hlk => by rw [hst dep.sender] at hlk; exact ih.edges_cov peer ed hlk
+      edges_cov := fun peer ed hlk => by rw [hst dep.sender] at hlk; rw [hst dep.sender]; exact ih.edges_cov peer ed hlk
       inFlight_sync_cov := fun m hm => by rw [hsame] at hm; exact ih.inFlight_sync_cov m hm
       remote_sync_cov := fun h' info hne hsy => by
         rw [hst h'] at hsy; exact ih.remote_sync_cov h' info hne hsy }
@@ -1126,7 +1053,7 @@ private theorem tightSyncWinInv_step_handed (dep : Deployment H R) (lookahead : 
     { peerSync_cov := fun peer => by
         rw [hps_ed.1]; exact peerSyncCov_step_noPong dep lookahead c knobs p la peer n
           hdue_n hdue_step (hno peer) (ih.peerSync_cov peer)
-      edges_cov := fun peer ed hlk => by rw [hps_ed.2] at hlk; exact ih.edges_cov peer ed hlk
+      edges_cov := fun peer ed hlk => by rw [hps_ed.2] at hlk; rw [hps_ed.1]; exact ih.edges_cov peer ed hlk
       inFlight_sync_cov := fun m hm => by
         rw [hnext] at hm
         rcases tightHostStateAt_step_sends_reached dep lookahead c knobs w la n dep.sender t_ev obs st
@@ -1154,7 +1081,7 @@ private theorem tightSyncWinInv_step_handed (dep : Deployment H R) (lookahead : 
             exact syncInfoFor_winCov dep lookahead c hk p la stTmp a.1 (tNow := t_ev) rfl fun ed hlk => by
               rw [hedges] at hlk
               obtain ⟨_, t_e, hte_r, hte_d⟩ := hsync_inv.edges_good a.1 ed hlk
-              exact ⟨ih.edges_cov a.1 ed hlk,
+              exact ⟨(ih.edges_cov a.1 ed hlk).1,
                 hte_r ▸ (w.clock dep.sender).strictMono.monotone (hdue_n hte_d)⟩
       remote_sync_cov := fun h' info hne hsy => by
         rw [hviews_eq h', ite_eq_right hne] at hsy; exact ih.remote_sync_cov h' info hne hsy }
@@ -1232,7 +1159,7 @@ private theorem tightSyncWinInv_step_asked (dep : Deployment H R) (lookahead : �
         rw [(hsame_f dep.sender).1]; exact peerSyncCov_step_noPong dep lookahead c knobs p la peer n
           hdue_n hdue_step (hno peer) (ih.peerSync_cov peer)
       edges_cov := fun peer ed hlk => by
-        rw [(hsame_f dep.sender).2.1] at hlk; exact ih.edges_cov peer ed hlk
+        rw [(hsame_f dep.sender).2.1] at hlk; rw [(hsame_f dep.sender).1]; exact ih.edges_cov peer ed hlk
       inFlight_sync_cov := fun m hm => by
         rw [hnext] at hm
         rcases tightHostStateAt_step_sends_reached dep lookahead c knobs w la n h t_ev obs st
@@ -1312,7 +1239,7 @@ private theorem tightSyncWinInv_step_timer (dep : Deployment H R) (lookahead : �
             rw [(hsame_f dep.sender).1]; exact peerSyncCov_step_noPong dep lookahead c knobs p la peer n
               hdue_n hdue_step (hno peer) (ih.peerSync_cov peer)
           edges_cov := fun peer ed hlk => by
-            rw [(hsame_f dep.sender).2.1] at hlk; exact ih.edges_cov peer ed hlk
+            rw [(hsame_f dep.sender).2.1] at hlk; rw [(hsame_f dep.sender).1]; exact ih.edges_cov peer ed hlk
           inFlight_sync_cov := fun m hm => by
             rw [hnext] at hm
             rcases tightHostStateAt_step_sends_reached dep lookahead c knobs w la n h t_ev obs st0
@@ -1349,7 +1276,7 @@ private theorem tightSyncWinInv_step_timer (dep : Deployment H R) (lookahead : �
                     fun ed hlk => by
                       rw [hs'] at hlk ⊢
                       obtain ⟨_, t_e, hte_r, hte_d⟩ := hsync_inv.edges_good d0 ed hlk
-                      exact ⟨ih.edges_cov d0 ed hlk,
+                      exact ⟨(ih.edges_cov d0 ed hlk).1,
                         hte_r ▸ (w.clock dep.sender).strictMono.monotone (hdue_n hte_d)⟩
                 · rw [List.mem_filterMap] at hpong; obtain ⟨d0, _, h2⟩ := hpong
                   cases hp : assocGet (tightHostStateAt dep lookahead c knobs w la h n).pend d0 none with
@@ -1476,7 +1403,7 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
                   (hno_pong_of peer (Or.inr (Or.inr fun _ _ _ hc => by rw [hmsg] at hc; cases hc)))
                   (ih.peerSync_cov peer)
               edges_cov := fun peer ed hlk => by
-                rw [(hsame dep.sender).2.1] at hlk; exact ih.edges_cov peer ed hlk
+                rw [(hsame dep.sender).2.1] at hlk; rw [(hsame dep.sender).1]; exact ih.edges_cov peer ed hlk
               inFlight_sync_cov := fun m hm => by
                 rcases hinf_step m hm with hold | ⟨_, _, _, hsm, _⟩
                 · exact ih.inFlight_sync_cov m hold
@@ -1504,7 +1431,7 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
               rw [hmsg, hr1', hr2, hr3]
             have hupd := updatePeerSync_winCov dep lookahead c hk p la m0.origin n idx m0
               he hget rfl hdst hmsg' h12' h23 h34' hra hdue_step
-              (hsync_inv.peerSync_good m0.origin) (ih.peerSync_cov m0.origin)
+              (hsync_inv.peerSync_good m0.origin).2 (ih.peerSync_cov m0.origin)
             set stS := tightHostStateAt dep lookahead c knobs w la dep.sender n
             have hstep_eq : stepHost cfg tp h (tightHostStateAt dep lookahead c knobs w la h n)
                 ⟨(w.clock h).read t_ev, toAlgObs obs⟩
@@ -1535,20 +1462,28 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
                         exact peerSyncCov_step_noPong dep lookahead c knobs p la peer n hdue_n hdue_step
                           (hno_pong_of peer (Or.inr (Or.inl (Ne.symm hpe)))) (ih.peerSync_cov peer)
                 edges_cov := fun peer ed hlk => by
-                  rw [hviews_eq dep.sender, ite_eq_left hs.symm, hstep_eq] at hlk
-                  unfold stepHost stepReceived at hlk; dsimp only at hlk
-                  rw [ite_eq_left (show dep.sender = cfg.sender from rfl)] at hlk
+                  rw [hviews_eq dep.sender, ite_eq_left hs.symm, hstep_eq] at hlk ⊢
+                  unfold stepHost stepReceived at hlk ⊢; dsimp only at hlk ⊢
+                  rw [ite_eq_left (show dep.sender = cfg.sender from rfl)] at hlk ⊢
                   cases hres2 : (updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock dep.sender).read t_ev)
                       ((w.clock dep.sender).read s₁) ((w.clock m0.origin).read a₂)
                       ((w.clock m0.origin).read s₃) ((w.clock dep.sender).read m0.reached)
                       (assocGet stS.peerSync m0.origin PeerSyncState.empty)).2 with
-                  | none => rw [hres2] at hlk; exact ih.edges_cov peer ed hlk
+                  | none =>
+                      rw [hres2] at hlk
+                      dsimp only
+                      rw [unchanged_of_none hres2]
+                      by_cases hpe : peer = m0.origin
+                      · subst hpe; rw [assocGet_assocSet_self]; exact ih.edges_cov _ ed hlk
+                      · rw [assocGet_assocSet_ne _ (Ne.symm hpe)]; exact ih.edges_cov peer ed hlk
                   | some eNew =>
                       rw [hres2] at hlk; dsimp only at hlk
                       by_cases hpe : peer = m0.origin
                       · subst hpe; rw [lookupEdge_setEdgeEst_self] at hlk
+                        rw [assocGet_assocSet_self]
                         injection hlk with heq; subst heq; exact hupd.2 eNew hres2
                       · rw [lookupEdge_setEdgeEst_ne _ (Ne.symm hpe)] at hlk
+                        rw [assocGet_assocSet_ne _ (Ne.symm hpe)]
                         exact ih.edges_cov peer ed hlk
                 inFlight_sync_cov := fun m hm => by
                   rcases hinf_step m hm with hold | ⟨dst, msg, sym?, hsm, hd, hmc⟩
@@ -1572,7 +1507,7 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
                         obtain ⟨⟨d', m'⟩, hdm, heq⟩ := hcand
                         injection heq with hd' hrest; injection hrest with hm' _
                         subst hd'; subst hm'
-                        have heNew_cov := hupd.2 eNew hres2
+                        have heNew_cov := (hupd.2 eNew hres2).1
                         have heNew_ref : eNew.refTime = (w.clock dep.sender).read t_ev := by
                           have h1 := (updatePeerSync_good dep p hk.rttFloor_pos.le tp.syncSlopeCap
                             (tightParams_syncSlopeCap_nonneg dep lookahead c hk) m0.origin h12' h34'
@@ -1588,7 +1523,7 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
                             injection hlk with heq'; subst heq'; exact ⟨heNew_cov, heNew_ref.le⟩
                           · rw [lookupEdge_setEdgeEst_ne _ (Ne.symm hpe)] at hlk
                             obtain ⟨_, t_e, hte_r, hte_d⟩ := hsync_inv.edges_good peer ed hlk
-                            exact ⟨ih.edges_cov peer ed hlk,
+                            exact ⟨(ih.edges_cov peer ed hlk).1,
                               hte_r ▸ (w.clock dep.sender).strictMono.monotone (hdue_n hte_d)⟩
                         by_cases hwk : (!(lookupEdge stS.edges m0.origin).isSome) = true
                         · simp only [hwk, ↓reduceIte, List.mem_map] at hdm
@@ -1622,7 +1557,7 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
                   exact peerSyncCov_step_noPong dep lookahead c knobs p la peer n hdue_n hdue_step
                     (hno_pong_of peer (Or.inl hs)) (ih.peerSync_cov peer)
                 edges_cov := fun peer ed hlk => by
-                  rw [hviews_eq dep.sender, ite_eq_right hne_s] at hlk
+                  rw [hviews_eq dep.sender, ite_eq_right hne_s] at hlk ⊢
                   exact ih.edges_cov peer ed hlk
                 inFlight_sync_cov := fun m hm => by
                   rcases hinf_step m hm with hold | ⟨_, _, _, hsm, _⟩
@@ -1652,7 +1587,7 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
                   (hno_pong_of peer (Or.inr (Or.inr fun _ _ _ hc => by rw [hmsg] at hc; cases hc)))
                   (ih.peerSync_cov peer)
               edges_cov := fun peer ed hlk => by
-                rw [(hsame dep.sender).2] at hlk; exact ih.edges_cov peer ed hlk
+                rw [(hsame dep.sender).2] at hlk; rw [(hsame dep.sender).1]; exact ih.edges_cov peer ed hlk
               inFlight_sync_cov := fun m hm => by
                 rcases hinf_step m hm with hold | ⟨_, _, _, hsm, _⟩
                 · exact ih.inFlight_sync_cov m hold
@@ -1692,7 +1627,7 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
                   (hno_pong_of peer (Or.inr (Or.inr fun _ _ _ hc => by rw [hmsg] at hc; cases hc)))
                   (ih.peerSync_cov peer)
               edges_cov := fun peer ed hlk => by
-                rw [(hsame dep.sender).2] at hlk; exact ih.edges_cov peer ed hlk
+                rw [(hsame dep.sender).2] at hlk; rw [(hsame dep.sender).1]; exact ih.edges_cov peer ed hlk
               inFlight_sync_cov := fun m hm => by
                 rcases hinf_step m hm with hold | ⟨_, _, _, hsm, _, hmc⟩
                 · exact ih.inFlight_sync_cov m hold
@@ -1753,7 +1688,7 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
                   (hno_pong_of peer (Or.inr (Or.inr fun _ _ _ hc => by rw [hmsg] at hc; cases hc)))
                   (ih.peerSync_cov peer)
               edges_cov := fun peer ed hlk => by
-                rw [(hsame dep.sender).2.1] at hlk; exact ih.edges_cov peer ed hlk
+                rw [(hsame dep.sender).2.1] at hlk; rw [(hsame dep.sender).1]; exact ih.edges_cov peer ed hlk
               inFlight_sync_cov := fun m hm => by
                 rcases hinf_step m hm with hold | ⟨dst, msg, sym?, hsm, hd, hmc⟩
                 · exact ih.inFlight_sync_cov m hold
@@ -1776,7 +1711,7 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
                         change lookupEdge (tightHostStateAt dep lookahead c knobs w la dep.sender n).edges
                           a.1 = some ed at hlk
                         obtain ⟨_, t_e, hte_r, hte_d⟩ := hsync_inv.edges_good a.1 ed hlk
-                        exact ⟨ih.edges_cov a.1 ed hlk,
+                        exact ⟨(ih.edges_cov a.1 ed hlk).1,
                           hte_r ▸ (w.clock dep.sender).strictMono.monotone (hdue_n hte_d)⟩
                   · simp only [hs, ↓reduceIte, List.map_nil, List.append_nil] at hcand; cases hcand
               remote_sync_cov := fun h' info hne hsy => by
@@ -1810,8 +1745,7 @@ theorem tightSyncWinInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weigh
             simp only [AlgState.init, assocGet, List.find?_nil, PeerSyncState.empty,
               HalfSyncWin.empty]
             exact ⟨fun h => (by cases h), fun h => (by cases h), fun h => (by cases h),
-              fun h => (by cases h), fun h => (by cases h), fun h => (by cases h),
-              fun _ k hk => (by omega), fun h => (by cases h), fun h => (by cases h)⟩
+              fun h => (by cases h), fun _ k hk => (by omega), fun h => (by cases h)⟩
           edges_cov := fun _ _ h => by
             rw [hst0 dep.sender] at h; simp [AlgState.init, lookupEdge] at h
           inFlight_sync_cov := fun _ hm => by cases hm
