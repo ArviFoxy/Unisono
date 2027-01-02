@@ -3344,6 +3344,23 @@ def fifoExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
   let back := slotExposure cfg p d load rate
   sAdd (legExposure cfg p pi d bound pairs true) (sDiv (sAdd front back) (sAdd s1 s1))
 
+/-- When both the sending host and the FIFO are clear at the ping, the
+MAC, FIFO and medium on that leg are queried at the send tick. The reply
+still needs the full attempt window. Average over the two directions. -/
+def sendPairExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (d load rate : K) : K :=
+  let front := exposureAt cfg p.tick load rate
+  let back := slotExposure cfg p d load rate
+  sDiv (sAdd front back) (sAdd s1 s1)
+
+/-- Link portion of the complete screen. Only the outage test still
+uses both full windows. The partial screens lack the release guarantee. -/
+def releasedExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
+    (pairs : Nat) : K :=
+  let outage := legExposure cfg p pi d bound pairs false
+  let (mac,starts) := routeStallMoments pi bound pairs
+  let (fifo,events) := routeFifoMoments pi bound pairs
+  sAdd (sAdd outage (sendPairExposure cfg p d mac starts)) (sendPairExposure cfg p d fifo events)
+
 /-- Earliest possible sender clock offset at the reply's physical
 deadline. The remote timer wait is nonnegative. -/
 def replyDeadlineStart (d : K) : K := sMul (sExp (sNeg maxClockLogRateK)) d
@@ -3417,9 +3434,7 @@ so one channel window covers both legs. -/
 def stormExposureWith (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
     (pairs : Nat) (ch : K × K) : K :=
   let (work,starts) := mediumMoments pi bound pairs
-  let front := exposureAt cfg (replyLag p d) work starts
-  let back := slotExposure cfg p d work starts
-  sDiv (sAdd (sAdd front back) (slotExposure cfg p d ch.1 ch.2)) (sAdd s1 s1)
+  sAdd (sendPairExposure cfg p d work starts) (sDiv (slotExposure cfg p d ch.1 ch.2) (sAdd s1 s1))
 
 def stormExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
     (pairs : Nat) : K :=

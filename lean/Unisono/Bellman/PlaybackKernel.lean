@@ -52,7 +52,7 @@ structure PlaybackExposure (K : Type) where
 def playbackExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (pi d gate z β reserve allowance : K) (pairs order : Nat) : PlaybackExposure K :=
   ⟨Transit.routeTail pi gate pairs, dropShare cfg p r pi d gate z β,
-    sAdd (fifoExposure cfg p pi d gate pairs) (survivingExposure cfg p pi d gate pairs),
+    sAdd (releasedExposure cfg p pi d gate pairs) (survivingExposure cfg p pi d gate pairs),
     interfaceRisk pi gate reserve order, beaconRisk pi gate (releaseWindow cfg p d) allowance⟩
 
 /-- Charge propagation once per remote path. The probability of

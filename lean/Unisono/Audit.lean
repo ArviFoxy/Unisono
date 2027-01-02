@@ -1912,6 +1912,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.routePass,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.routeHostMoments,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.routeChannelMoments,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.releasedExposure,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.stormExposureWith,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.survivingExposure,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.route_pass,
@@ -2249,6 +2250,7 @@ run_cmd do
     -- The windows take their queue moments from the caller.
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.replyDeadlineStart,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.senderHostExposure,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.sendPairExposure,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.pathFunding,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.hostPairExposure,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.scanPrice,

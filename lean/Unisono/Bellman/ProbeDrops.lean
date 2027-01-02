@@ -1243,19 +1243,25 @@ def routeObstacle (z d forward : ℝ) (s : Time) (screen : ProbeScreen := .outag
   obstructionAt dep p dep.sender (dep.host r) z forward s screen mac ∨
     obstructionAt dep p (dep.host r) dep.sender z (d-forward) s screen mac
 
+/-- On the complete screen the sending host and link FIFO are
+clear at transmission. The departure and release checks then share
+the send deadline. Partial screens retain their separate bounds. -/
+def ProbeScreen.departureEnd (screen : ProbeScreen) (send other : ℝ) : ℝ :=
+  if screen = .storms then send else other
+
 /-- The sending host needs an empty queue at transmission and the
 receiving host at the delivery deadline. The two windows can differ
 because a reply uses the time left after the actual ping delay. -/
 def queuesClear (i j : H) (x y endFifo sendEnd receiveStart : ℝ) (screen : ProbeScreen) : Prop :=
-  (∀ u, x < rs u → rs u ≤ y → screen.stalls = true →
+  (∀ u, x < rs u → rs u ≤ screen.departureEnd sendEnd y → screen.stalls = true →
     Processes.backlog (PathSample.macHolPaused (extractHyper p.1) (extractDyn p.2) i j) u = 0) ∧
-  (∀ u, x < rs u → rs u ≤ endFifo → screen.fifoPaid = true →
+  (∀ u, x < rs u → rs u ≤ screen.departureEnd sendEnd endFifo → screen.fifoPaid = true →
     Processes.backlog (PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j) u = 0) ∧
   ((∀ u, x < rs u → rs u ≤ sendEnd → screen.hostsPaid = true →
     Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) i) u = 0) ∧
    (∀ u, receiveStart < rs u → rs u ≤ y → screen.hostsPaid = true →
     Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) j) u = 0)) ∧
-  (∀ u, x < rs u → rs u ≤ endFifo → screen = .storms →
+  (∀ u, x < rs u → rs u ≤ sendEnd → screen = .storms →
     Processes.backlog (PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) i) u = 0) ∧
   (∀ u, x < rs u → rs u ≤ y → screen = .storms →
     Processes.backlog (PathSample.channelStorm (extractHyper p.1) (extractDyn p.2)) u = 0)
@@ -1287,23 +1293,21 @@ private theorem point_after_storms {mac : Option ℝ} {i j : H} {t x y f d δ z 
     (hd : 0 ≤ d) (hδ : δ ≤ d) (hl : x < rs t)
     (hsend : rs t ≤ m) (hend : l < rs (t+d))
     (hu : ∀ s, t ≤ s → s-t ≤ d → rs s ≤ y)
-    (huF : ∀ s, t ≤ s → s-t ≤ d → rs s ≤ f) (hc : queuesClear dep p i j x y f m l .storms) :
+    (hc : queuesClear dep p i j x y f m l .storms) :
     obstructionAt dep p i j z δ t .storms mac := by
   let θ := extractHyper p.1
   let ω := extractDyn p.2
   let ct := t + PathSample.baseSplit θ ω i dep.sender * PathSample.baseRtt θ i dep.sender
-  have ht := hu t le_rfl (by rw [sub_self]; exact hd)
-  have hf := huF t le_rfl (by rw [sub_self]; exact hd)
   have hlv : PathSample.leaves θ ω i t = t :=
     add_eq_left.mpr (hc.2.2.1.1 t hl hsend rfl)
   have hrel : PathSample.released θ ω i j t = t := by
     rw [PathSample.released,hlv]
-    exact add_eq_left.mpr (hc.2.1 t hl hf rfl)
+    exact add_eq_left.mpr (hc.2.1 t hl hsend rfl)
   have htct : t ≤ ct := le_add_of_nonneg_right (mul_nonneg
     (PathSample.baseSplit_pos θ ω i dep.sender).le (PathSample.baseRtt_nonneg θ i dep.sender))
   by_cases hct : δ < ct - t
   · exact .inl hct
-  have hm := hc.2.2.2.1 t hl hf rfl
+  have hm := hc.2.2.2.1 t hl hsend rfl
   have hch := hc.2.2.2.2 ct (hl.trans_le (((W).clock dep.sender).strictMono.monotone htct))
     (hu ct htct ((le_of_not_gt hct).trans hδ)) rfl
   rcases ho with hout|hs|hr|⟨a,ha,hlate⟩
@@ -1321,7 +1325,7 @@ private theorem point_after_storms {mac : Option ℝ} {i j : H} {t x y f d δ z 
   · change d < PathSample.released θ ω i j t - t at hr
     rw [hrel,sub_self] at hr
     exact (hr.not_ge hd).elim
-  refine .inr (.inr ⟨hlv,hrel,hc.1 t hl ht rfl,hm,hch,q,a,he,ha,hδ.trans_lt hlate,?_⟩)
+  refine .inr (.inr ⟨hlv,hrel,hc.1 t hl hsend rfl,hm,hch,q,a,he,ha,hδ.trans_lt hlate,?_⟩)
   exact hδ.trans_lt (late_at_kernel dep p ha hlate
     (hc.2.2.1.2 _ hend (hu _ (le_add_of_nonneg_right hd) (add_sub_cancel_left ..).le) rfl))
 
@@ -1337,7 +1341,8 @@ private theorem point_of_obstacle {mac : Option ℝ} {i j : H} {t x y f d δ z m
   have ht := hu t le_rfl (by rw [sub_self]; exact hd)
   by_cases hs : screen = .storms
   · subst screen
-    exact ⟨t,hl,ht,point_after_storms dep p ho he hd hδ hl hsend hend hu huF hc⟩
+    exact ⟨t,hl,ht,point_after_storms dep p ho he hd hδ hl hsend hend hu hc⟩
+  simp only [queuesClear,ProbeScreen.departureEnd,ite_eq_right hs] at hc
   simp only [obstructionAt,ite_eq_right hs]
   have hlv : t ≤ lv := le_add_of_nonneg_right (backlog_nonneg _ _)
   have hrel : lv ≤ rel := le_add_of_nonneg_right (backlog_nonneg _ _)

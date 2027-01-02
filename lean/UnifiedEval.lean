@@ -6583,6 +6583,17 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let hosts := ProbeGrid.routeHostMoments pi gate 6
   let channel := ProbeGrid.routeChannelMoments pi gate 6
   let shared := ProbeGrid.slotExposure cfg test pad ch rf
+  let pairCost (moments : Float × Float) :=
+    (ProbeGrid.exposureAt cfg test.tick moments.1 moments.2 +
+      ProbeGrid.slotExposure cfg test pad moments.1 moments.2) / 2
+  let released := ProbeGrid.releasedExposure cfg test pi pad gate 6
+  let mac := ProbeGrid.routeStallMoments pi gate 6
+  let fifo := ProbeGrid.routeFifoMoments pi gate 6
+  let medium := ProbeGrid.mediumMoments pi gate 6
+  check (close released (ProbeGrid.legExposure cfg test pi pad gate 6 false + pairCost mac + pairCost fifo) &&
+      released < ProbeGrid.fifoExposure cfg test pi pad gate 6 &&
+      close (ProbeGrid.stormExposure cfg test pi pad gate 6) (pairCost medium + shared/2))
+    "the complete screen checks the outgoing MAC, FIFO and medium at send and preserves the reply window"
   let adjusted := ProbeGrid.hostExposure cfg test pad * pass +
     ProbeGrid.stormExposure cfg test pi pad gate 6 - (1-pass)*shared/2
   check (0 < pass && pass < 1 && ProbeGrid.routePass pi 0 6 == 0 &&
@@ -11765,8 +11776,9 @@ private def reportPlaybackExposure (cfg : AlgConfig (Fin H) R Float) (p : Derive
     let line := playbackLine p width d (z r) row.horizon test
     let factor := slots.toFloat * 2 * line.slope
     let outage := ProbeGrid.legExposure cfg p pi d gate pairs false
-    let both := ProbeGrid.legExposure cfg p pi d gate pairs true
-    let link := ProbeGrid.fifoExposure cfg p pi d gate pairs
+    let (mac,starts) := ProbeGrid.routeStallMoments pi gate pairs
+    let both := outage + ProbeGrid.sendPairExposure cfg p d mac starts
+    let link := ProbeGrid.releasedExposure cfg p pi d gate pairs
     let host := ProbeGrid.routeHostMoments pi gate pairs
     let pause := ProbeGrid.hostPairExposure cfg p d host.1 host.2
     let medium := ProbeGrid.stormExposureWith cfg p pi d gate pairs (0,0)
@@ -13623,7 +13635,7 @@ private def reportBeaconBudget (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
     let pass (r : Fin R) := min (cut r) (g r)
     let band := avg fun r => ProbeGrid.pathBand pi (g r) (cut r) pairs
     let drop := avg fun r => ProbeGrid.dropShare cfg p r pi d (pass r) (z r) (tilt r)
-    let exposure (r : Fin R) := ProbeGrid.fifoExposure cfg p pi d (pass r) pairs +
+    let exposure (r : Fin R) := ProbeGrid.releasedExposure cfg p pi d (pass r) pairs +
       ProbeGrid.survivingExposure cfg p pi d (pass r) pairs
     let queues := avg fun r => ProbeGrid.combinedShare (slots r) (exposure r) (lines.get r)
     let nic := avg fun r => ProbeGrid.interfaceRisk pi (pass r) (reserve r) pairs
@@ -13711,7 +13723,7 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       let v (r : Fin R) := (d-g r)/(steps+1)^2
       let room (r : Fin R) := ProbeGrid.afterBeacons d (g r) (v r) (v r)
       let drop := avg fun r => ProbeGrid.dropShare cfg p r pi d (g r) (z r) (tilt r)
-      let exposure := Vector.ofFn fun r => ProbeGrid.fifoExposure cfg p pi d (g r) pairs +
+      let exposure := Vector.ofFn fun r => ProbeGrid.releasedExposure cfg p pi d (g r) pairs +
         ProbeGrid.survivingExposure cfg p pi d (g r) pairs
       let full (r : Fin R) := ProbeGrid.combinedShare (slots r) (exposure.get r) (lines.get r)
       let recent (r : Fin R) :=
@@ -13881,6 +13893,7 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       let mut selectedHosts := 0.0
       let mut surviving := 0.0
       let mut repeatedChannel := 0.0
+      let mut releasedHosts := 0.0
       let mut headerMedium := 0.0
       let (rfWork,rfStarts) : Float × Float := ProbeGrid.channelMoments
       let shared := ProbeGrid.slotExposure cfg p d rfWork rfStarts
@@ -13920,16 +13933,17 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         headerRaw := headerRaw + beforeHosts
         let extra := ProbeGrid.stormExposure cfg p pi d gate pairs
         let (work,starts) := ProbeGrid.mediumMoments pi gate pairs
-        let medium := (ProbeGrid.exposureAt cfg (ProbeGrid.replyLag p d) work starts +
-          ProbeGrid.slotExposure cfg p d work starts)/2
-        let charge (x : Float) := ProbeGrid.combinedShare slots (fifo + ProbeGrid.hostExposure cfg p d + x) row
+        let medium := ProbeGrid.sendPairExposure cfg p d work starts
+        let released := ProbeGrid.releasedExposure cfg p pi d gate pairs
+        let charge (x : Float) := ProbeGrid.combinedShare slots (released + ProbeGrid.hostExposure cfg p d + x) row
+        let atSend := charge 0
         let withMedium := charge medium
         let storms := charge extra
         let twice := charge (medium+shared)
         let pass := ProbeGrid.routePass pi gate pairs
         let keep := ProbeGrid.survivingExposure cfg p pi d gate pairs
-        let restricted := ProbeGrid.combinedShare slots (fifo + keep) row
-        let hostOnly := ProbeGrid.combinedShare slots (fifo + ProbeGrid.hostExposure cfg p d * pass + extra) row
+        let restricted := ProbeGrid.combinedShare slots (released + keep) row
+        let hostOnly := ProbeGrid.combinedShare slots (released + ProbeGrid.hostExposure cfg p d * pass + extra) row
         unless 0 ≤ pass && pass ≤ 1 && 0 ≤ restricted && restricted.isFinite &&
             agrees keep (medium + pass * (ProbeGrid.hostExposure cfg p d + shared/2)) &&
             (restricted ≤ hostOnly || agrees restricted hostOnly) &&
@@ -13938,8 +13952,10 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         selectedHosts := selectedHosts + hostOnly
         surviving := surviving + restricted
         unless [withMedium,storms,twice].all (fun x => x.isFinite && 0 ≤ x && x ≤ 1) &&
-            agrees extra (medium+shared/2) && hosts ≤ withMedium && withMedium ≤ storms && storms ≤ twice do
+            agrees extra (medium+shared/2) && (released ≤ fifo || agrees released fifo) &&
+            (atSend ≤ hosts || agrees atSend hosts) && atSend ≤ withMedium && withMedium ≤ storms && storms ≤ twice do
           throw (IO.userError "Invalid shared storm exposure")
+        releasedHosts := releasedHosts + atSend
         headerMedium := headerMedium + withMedium
         headerStorms := headerStorms + storms
         repeatedChannel := repeatedChannel + twice
@@ -14028,11 +14044,13 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       headerStorms := headerStorms / R.toFloat
       selectedHosts := selectedHosts / R.toFloat
       surviving := surviving / R.toFloat
+      releasedHosts := releasedHosts / R.toFloat
       headerMedium := headerMedium / R.toFloat
       repeatedChannel := repeatedChannel / R.toFloat
       IO.println (s!"{label} request storms at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++
         s!"channel load {fmtF rfWork 9} starts/s {fmtF rfStarts 9} " ++
-        s!"medium slots/s {fmtF (fast*(headerMedium-headerHosts)) 6} " ++
+        s!"release saved slots/s {fmtF (fast*(headerHosts-releasedHosts)) 6} " ++
+        s!"medium slots/s {fmtF (fast*(headerMedium-releasedHosts)) 6} " ++
         s!"channel slots/s {fmtF (fast*(headerStorms-headerMedium)) 6} " ++
         s!"total slots/s {fmtF (fast*headerStorms) 6} saved slots/s {fmtF (fast*(repeatedChannel-headerStorms)) 6} " ++
         s!"full source {fmtF (baseRoom+switchRate cfg p 0+rounding-outageCost*headerStorms) 6} " ++
