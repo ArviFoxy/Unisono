@@ -3730,6 +3730,60 @@ before selecting a deadline. The same deadline search on observed
 fractions gives a hindsight comparison only. The printed gains are
 unclipped, and the replay cannot evaluate the conditional means.
 
+##### What can a better delay forecast save?
+
+Write Aₖ and Zₖ for the mean charges for unavailable blocks on
+schedule k, first forecast and then repriced on the original requests.
+Let Pₖ be the change in timing and motion cost from the issued
+schedule. `service_credit` bounds the two service savings in
+
+```text
+Fₖ = (A₀ − Aₖ) − Pₖ       0 ≤ A₀ − Aₖ ≤ A₀
+Gₖ = (Z₀ − Zₖ) − Pₖ       0 ≤ Z₀ − Zₖ ≤ Z₀
+Dₖ = Gₖ − Fₖ
+```
+
+If the smallest Pₖ among eligible increases exceeds A₀, the forecast
+rules them all out. The replay can still favor a longer delay. This
+comparison concerns the sender's price of service. Converting the
+change to actual playback cost requires following the later controls.
+
+Each eligible increase moves every speaker weakly forward in the
+delivery grid. The issued schedule can have different fractional
+delays at different speakers. Indices that cannot increase every
+delay reproduce that schedule. In this order, both A and Z decrease
+weakly. For Z this follows from reuse of the same cached request at
+a later deadline and the decreasing per-block price. Therefore for
+any two choices the changes in A and Z have the same sign. Their
+difference costs at most the larger of the two initial charges.
+
+With i maximizing F, `price_span`, `span_bounds` and `regret_budget`
+give the following bounds on each active review and over the full prior.
+Here e is the normalized exposure for a horizon, and inactive reviews
+contribute zero.
+
+```text
+max Y − Yᵢ ≤ max D − min D ≤ max(A₀, Z₀) ≤ M
+Σ e (E[Qⱼ − Qᵢ] + E[max Y] − E[Yⱼ])
+    ≤ Σ e E[max D − min D] ≤ Σ e E[max(A₀, Z₀)] ≤ αM
+```
+
+The first inequality also holds before clipping. The forecast margin
+can only reduce the gain from switching to the replay winner. Clipping
+cannot increase that gain. The maximum on the right compares **two
+speaker means**, without summing separate worst cases for each speaker.
+The total replaces the previous 2αM ceiling and holds uniformly in the
+horizon, number of speakers and grid size. The observed charge Z₀ and
+corrections D require future information.
+
+`correction_sides` gives max D ≤ Z₀ and −min D ≤ A₀. For a bound
+on the entire benefit of an omitted increase, `ceiling_bounds` uses
+min(M, max F + max D). Only the upward correction is needed. The
+forecast and the correction can reach their maxima at different
+deadlines, so this can exceed the best clipped replay saving.
+
+##### How does the price enter the Bellman comparison?
+
 For the actual Bellman comparison let V be the optimal continuation
 price with this timer decision fixed to the issued command. Each
 alternative policy must implement its choice x from retained information
@@ -3741,15 +3795,15 @@ changing the original requests. The best expected service credit is
 e E[Yⱼ]. `charge_split` removes exactly e (E[max Y] − E[Yⱼ]) from a
 hindsight allowance with the same continuation term.
 
-`between_le_higher` substitutes that charge into `betweenLoss` after the
-receiver debit. It retains the other messages and actions outside this
-search. With the existing normalization of exposures, `budget_bounds`
-bounds the accumulated credit by αM and `regret_budget` bounds the
-forecast error plus the value of future information by 2αM, uniformly
-in the horizon and grid size. `excess_le_higher` carries the comparison
-to the full prior and all admissible competitors. These ceilings are
-coarse. The continuation term still involves optimal policy prices.
-Neither this result nor the replay proves a small optimality gap.
+`between_le_higher` substitutes that charge into `betweenLoss` after
+the receiver debit. `between_le_ceiling` bounds the causal service
+credit by e E[min(M, max F + max D)] on active reviews.
+`excess_le_ceiling` carries this term through the infinite-horizon
+comparison with every admissible competitor. Its total is at most
+αM. The ranking error above and this credit are two views of the same
+decision. Adding them would double count. The bound still includes
+other messages, actions outside the search and the paired continuation
+at optimal policy prices. The end-to-end gap remains open.
 
 ##### How much do late receipts change a deadline?
 
@@ -3907,8 +3961,9 @@ speaker-second of replay score. The 900 ms choice differed only at
 share the same prior and hardware. These counts describe hindsight
 and do not justify a fixed estimator cutoff.
 
-Across seeds 0 through 7 on all eight profiles there were 320 reviews,
-five with no higher common deadline and 63 with incomplete follow-up.
+The earlier sweep across seeds 0 through 7 on all eight profiles had
+320 reviews, five with no higher common deadline and 63 with incomplete
+follow-up.
 Of the 252 resolved comparisons, a higher level improved the price on
 28 original request traces. The forecast missed 17 such increases,
 favored 19 increases where the issued command won, and chose a different
@@ -3916,10 +3971,80 @@ increase in four more cases. All profiles share the same unmeasured
 prior and seeds. These counts do not establish how much of the forecast
 error was predictable.
 
+##### When does the forecast rule out every increase?
+
+Rerun `--windows --trace-levels` with the eight profiles, seeds 0
+through 7, 40 seconds of warmup, no extra history, 12 scored seconds
+and three seconds of drain. The current controller committed at 315
+of the 320 reviews. Five commitments had no higher deadline and 61
+lacked complete follow-up. The table includes the 249 remaining
+comparisons, including those during warmup. The last three columns
+show separate maxima in cost units per speaker-second.
+
+| Profile | Reviews | Different winners | Kept when replay favored a rise | Largest replay regret | Largest span | Largest max(A₀, Z₀) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Unit | 27 | 1 | 1 | 3,853.05 | 6,824.16 | 6,839.86 |
+| HiFi | 32 | 5 | 2 | 835.21 | 4,100.84 | 4,109.06 |
+| Live | 31 | 8 | 3 | 434.29 | 12,283.05 | 12,344.31 |
+| LipSync | 32 | 14 | 8 | 128.49 | 12,559.67 | 12,686.35 |
+| Monitor | 32 | 4 | 0 | 374.40 | 11,676.98 | 12,277.31 |
+| Video | 32 | 0 | 0 | 0 | 11,902.09 | 13,264.13 |
+| Smooth | 31 | 8 | 3 | 434.29 | 12,283.05 | 12,344.31 |
+| Stage | 32 | 0 | 0 | 0 | 8,594.46 | 10,796.11 |
+
+In 100 comparisons the cheapest premium exceeded A₀. Four of these
+had a positive replay saving. They include the two largest missed
+increases. In the other 13 missed increases the forecast could
+afford at least one premium if service were perfect. The remaining
+23 disagreements split into 19 increases where replay favored
+keeping the command and four choices of a different increase.
+The span can be large even when the ranking is correct, as in Video
+and Stage. These are checks on shared draws. They do not estimate
+the conditional value of future information or bound its expectation.
+
+The current sender priced the fourth decision on seed 0 at
+40.029439 s. The timing and motion premium for even the cheapest
+increase exceeded the entire forecast charge for unavailable blocks.
+Both forecasts favored keeping the issued command. Repricing the
+same cached requests after the round favored 1,036.8 ms in both
+profiles. Costs and savings below are per speaker-second of the
+next round.
+
+| Quantity | Unit | HiFi |
+| --- | ---: | ---: |
+| Issued delay (ms) | 649.800 | 914.472 |
+| Forecast charge at issue A₀ | 18.38 | 10.69 |
+| Cheapest premium for any increase | 40.05 | 39.09 |
+| Replay charge at issue Z₀ | 6,839.86 | 4,109.06 |
+| Premium at 1,036.8 ms | 298.92 | 603.86 |
+| Forecast service saving at 1,036.8 ms | 9.64 | 2.49 |
+| Replay service saving at 1,036.8 ms | 4,151.97 | 1,439.07 |
+| Net replay saving at 1,036.8 ms | 3,853.05 | 835.21 |
+
+On HiFi the sender's two speakers had 1,987 and 1,998 recent
+reports. The first failure of the issued grid test was at block
+offset 158 of 2,000. There were 343 failed speaker-block tests out
+of 4,000. The Unit run also had its first failure at offset 158 and
+had 570 failures in total. The counts do not establish whether a
+different estimator could have anticipated the shortage.
+
+Use the [single-decision commands](#a-single-decision-before-the-long-hifi-gap)
+with `--profile Unit` and `--price-higher 4 72` to check what happens
+when receivers follow the new command. In the 12 scored seconds,
+the two speakers went from 91,783 silent outputs and 32,011 extra
+skips to 67,357 silent outputs and no skips. The five-cost loss fell
+by 2,349.90 units per speaker-second under equal weights. RMS separation
+on jointly played frames rose from 363.35 to 605.87 ms. The two
+commands each prescribe equal delays across speakers, so the scheduled
+spread is zero in both cases. The [HiFi replay](#what-happened-before-the-longest-hifi-gap)
+also reduced misses and increased RMS separation, from 0.569 to
+0.585 ms. The continuation term must account for this difference
+between prescribed delay and actual playback.
+
 ##### Does a higher deadline improve playback?
 
-Repeat the same command with each profile and seed at epoch 4. This
-review falls just after the start of scoring in all 64 runs. For each
+The earlier sweep used each profile and seed at epoch 4. This review
+fell just after the start of scoring in all 64 runs. For each
 nonzero `higherPick` and `higherBest`, replay the index separately
 with `--price-higher 4 J`. The 21 distinct changes span 17 decisions.
 The evaluator checked agreement of playback before the change and the

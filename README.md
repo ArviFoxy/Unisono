@@ -1870,10 +1870,30 @@ actual mean delay, so two identical fractional delays have zero spread.
 
 * `higherPick` maximizes the sender's forecast after timing and motion
   costs. `higherPred` is its predicted saving per speaker-second.
+* `higherEntry` is the smallest extra timing and motion cost of an
+  increase. `higherAtRisk` is the forecast cost of unavailable blocks
+  at the issued delays. If entry costs more, even perfect service
+  at a higher delay cannot pay for the move under that forecast.
+  `higherRecent` lists each speaker's current reporting window count.
 * `higherBest` and `higherNet` repeat the search with the fractions
   of eligible requests observed on the original run. `higherRegret`
   is the extra saving over the forecast choice. A pending test at
   the largest deadline leaves the round unresolved.
+* `higherObserved` reprices unavailable blocks at the issued delays.
+  `higherFailed` counts failed speaker-block tests. `higherFirstMiss`
+  gives the first block offset with a failure at any speaker, starting
+  at zero. It equals `higherBlocks` if all tests pass. These tests
+  concern cached requests. Actual missed output samples appear in
+  `OutputGaps`.
+* At `higherBest`, compare the forecast and replay service savings
+  (`higherExpectedCredit` and `higherActualCredit`) with the extra
+  timing and motion cost (`higherRequired`).
+* `higherUp` and `higherDown` are the largest positive and negative
+  corrections to a forecast saving, both reported as magnitudes.
+  Their sum, `higherSpan`, bounds `higherRegret`. Lean proves that
+  this span is at most the larger of `higherAtRisk` and `higherObserved`.
+  `higherCeiling` bounds the clipped replay saving using only
+  `higherPred` and the upward correction.
 * `shortBest` and `shortNet` repeat the replay after withholding credit
   for blocks first received beyond `--transit-us`. A timely repair
   counts. `tailEligible` counts those later blocks still usable at the

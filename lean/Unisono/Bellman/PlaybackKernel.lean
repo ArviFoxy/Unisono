@@ -310,6 +310,22 @@ action. Reuse the sender's finite search. -/
 def best (g : Nat) (gain : Nat → K) : Nat :=
   (cheapestCap g fun j => sNeg (gain j)).1
 
+/-- Effect of replacing the block forecast with future receipts on
+each signed saving. A common price error disappears in the difference. -/
+def correction (forecast replay : Nat → K) (j : Nat) : K :=
+  sSub (replay j) (forecast j)
+
+/-- Largest upward and downward corrections across the same menu.
+Their sum bounds a change of ranking even when the winner changes. -/
+def corrections (g : Nat) (forecast replay : Nat → K) : K × K :=
+  let d := correction forecast replay
+  (d (best g d), sNeg (d (best g fun j => sNeg (d j))))
+
+/-- Ceiling on the clipped benefit of an omitted increase. Index
+zero is the issued action and has zero saving on both curves. -/
+def opportunity (g : Nat) (miss : K) (forecast replay : Nat → K) : K :=
+  sMin miss (sAdd (forecast (best g forecast)) (corrections g forecast replay).1)
+
 /-- Include the last partial block when replaying the next review window. -/
 def reviewBlocks (cfg : AlgConfig H R K) (kn : TightKnobs K) : Nat :=
   max 1 (ceilSlots (sDiv kn.ermRoundDur cfg.blockDur))
