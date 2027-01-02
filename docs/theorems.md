@@ -5412,11 +5412,13 @@ each deadline in the chosen sequence.
 
 For the 48 kHz HiFi replay prior, the native Lean evaluator with
 `--proof-prior --profile HiFi` chooses P = 7.5 s instead of 6 s.
-The shift increases from 337,896 to 409,968 frames. At deadlines of
-68.571, 80.000 and 91.429 ms the evaluator selects a guard margin
-of 1.903 s. The latest possible reference within this margin is
-12.461 s after the earlier capture. The respective slot counts
-are 243 of 258, 228 of 242 and 214 of 228.
+The shift increases from 337,896 to 409,968 frames. For deadlines
+of 68.571, 80.000, 91.429 and 102.857 ms the evaluator selects a guard
+margin of 1.903 s. The latest possible reference within this margin
+is 12.461 s after the earlier capture. The respective slot counts
+are 243 of 258, 228 of 242, 214 of 228 and 202 of 215. At 114.286
+and 125.714 ms the margin is 1.269 s, with 189 of 203 and 179 of 193
+slots respectively.
 
 The `playback jitter` row reports the charge for the best single
 deadline. For HiFi this uses 43 attempts at 68.571 ms. At its
@@ -5424,38 +5426,36 @@ deadline. For HiFi this uses 43 attempts at 68.571 ms. At its
 marks falls from 5,356.82 to 1,408.01 when we count only routes
 passing the cutoff. Including the [choice of mark threshold](#shared-budget-for-a-clock-probe-and-its-reply),
 the delay charge at this cutoff falls from 0.07573 to 0.06566.
-The route tail costs 0.48925. With the stationary Gaussian second
-moment, the queue charge at the same cutoff falls from 0.21146 to
-0.19687. Host pauses account for 0.12228 of the latter. This calculation
-uses expected work and starts over deterministic intervals. The
-worst-case jitter over a window retains its own charge.
+The route tail costs 0.48925. Checking [when host pauses can
+obstruct the probe](#including-both-hosts) lowers the host contribution
+from 0.12228 to 0.11838 and the queue charge from 0.19687 to 0.19297.
+This calculation uses expected work and starts over deterministic
+intervals. The worst-case jitter over a window retains its own charge.
 
-The Float RMS allowance across the three deadlines falls from
-92.074 to 91.199 ms. Using the deadlines for synchronization alone
-gives 533,546.82 cost units/s. A single deadline gives 537,851.04.
-Keeping the three deadlines with no propagation deduction on the
-last fallback gives 544,097.52. Reusing the selected sequence for
-individual timing reduces the latency allowance from 21.16 to 21.04
-and tracking from 425.65 to 420.96. Synchronization accounts
-for 532,981.55 of the new 533,542.02 cost units/s.
+The Float RMS allowance falls from 91.199 to 90.492 ms as the selected
+list grows from three to six deadlines. A single deadline gives
+535,751.12 cost units/s. The six deadlines give 535,412.44 without
+propagation credit on the last fallback, or 526,274.11 with it.
+Reusing them for individual timing reduces the latency allowance
+from 21.16 to 21.04 and tracking from 425.65 to 420.67.
+Synchronization accounts for 525,708.83 of the final 526,269.01.
 
-The first two Float columns compare the bound before and after using
-the stationary Gaussian second moment for queues, losses and device
-reports. The third also applies the [per-speaker grid limit](#pricing-the-playback-guard).
-All columns use the same receiver, prior and probe search. U and
-the current comparator floor F are in cost units/s. S is the lower
-bound on the cost of silence. The ratios use the last U column.
+Both Float columns use the same receiver, prior, Gaussian second
+moment, [per-speaker grid limit](#pricing-the-playback-guard) and
+probe search. The second allows two shorter windows for the sender.
+U and the comparator floor F are in cost units/s. S is the lower
+bound on the cost of silence. The ratios use the second U column.
 
-| Profile | U before | U with Gaussian second moment | U with both changes | F | U/F | 2U/S |
-|---|---:|---:|---:|---:|---:|---:|
-| Unit | 48,112.21 | 48,112.21 | 48,112.21 | 0.0156646 | 3,071,401.4 | 2.0057 |
-| HiFi | 544,621.00 | 533,542.02 | 533,542.02 | 0.275646 | 1,935,608.9 | 22.2420 |
-| Live | 541,168.06 | 528,414.84 | 528,414.84 | 31.3291 | 16,866.6 | 22.0283 |
-| LipSync | 801,033.70 | 787,898.94 | 787,898.94 | 0.524896 | 1,501,056.7 | 32.8455 |
-| Monitor | 633,788.85 | 622,969.95 | 620,849.63 | 751.067 | 826.6 | 25.8817 |
-| Video | 42,538,408.21 | 42,500,282.08 | 42,500,282.08 | 3.34377 | 12,710,280.4 | 1771.7307 |
-| Smooth | 541,176.20 | 528,422.99 | 528,422.99 | 31.3291 | 16,866.8 | 22.0286 |
-| Stage | 383,201.33 | 382,491.37 | 355,910.97 | 3,697.56 | 96.3 | 14.8370 |
+| Profile | U with full sender interval | U with sender windows | F | U/F | 2U/S |
+|---|---:|---:|---:|---:|---:|
+| Unit | 48,112.21 | 48,112.21 | 0.0156646 | 3,071,401.4 | 2.0057 |
+| HiFi | 533,542.02 | 526,269.01 | 0.275646 | 1,909,223.6 | 21.9388 |
+| Live | 528,414.84 | 508,491.34 | 31.3291 | 16,230.6 | 21.1977 |
+| LipSync | 787,898.94 | 761,437.99 | 0.524896 | 1,450,644.9 | 31.7425 |
+| Monitor | 620,849.63 | 599,279.35 | 751.067 | 797.9 | 24.9825 |
+| Video | 42,500,282.08 | 42,435,791.96 | 3.34377 | 12,690,993.8 | 1769.0423 |
+| Smooth | 528,422.99 | 508,499.48 | 31.3291 | 16,230.9 | 21.1981 |
+| Stage | 355,910.97 | 355,910.97 | 3,697.56 | 96.3 | 14.8370 |
 
 For Stage, the playback deadlines do not improve on `timing U`.
 Unit has no feasible list under the reserve test.
@@ -8218,21 +8218,26 @@ cause failures.
 
 #### Including both hosts
 
-The ping and reply each involve two host queues. One host sends the
-ping and receives the reply. The other receives the ping and sends
-the reply. [`ProbeGrid.hitLeg`](../lean/Unisono/Bellman/ProbeExposure.lean)
-checks each host over the full attempt on its outgoing leg. This
-covers all four uses while paying for just two queues.
+The sender's queue can be busy while a ping or its reply is in
+flight. FIFO order implies that a packet reaching the kernel by
+its deadline is observed on time if the receiving queue has drained
+by that deadline. [`obstacle_of_attempt`](../lean/Unisono/Bellman/ProbeDrops.lean)
+uses this fact even when the queue was busy at kernel arrival.
 
-On a clear attempt, a packet sent at s leaves the host at s. The
-FIFO test then gives immediate release for every nonnegative one-way
-budget δ. If the packet reaches the receiving kernel by s + δ, that
-instant lies within the attempt. The other host's queue is empty
-there, so userspace observes the packet at the same time.
-[`obstacle_of_attempt`](../lean/Unisono/Bellman/ProbeDrops.lean)
-therefore requires a delivered packet that misses its deadline to
-have reached the kernel late. A negative split budget is already
-exceeded at transmission and supplies no useful test.
+For an attempt starting at sender reading x, the ping leaves at
+physical time t with reading in (x, x + tick] when the sender is
+clear. If the other host observes the ping at a and sends the reply
+at b ≥ a, the physical reply deadline for a total link budget d is
+
+    b + (d − (a − t)) = t + d + (b − a).
+
+Write E = exp(maxClockLogRate), D = 1/E and w = attemptSpan(d).
+The deadline has sender reading in (x + D d, x + w]. The lower
+bound uses the slowest sender clock. The upper bound includes
+the remote timer wait. No equal split of d is needed.
+[`hitLeg`](../lean/Unisono/Bellman/ProbeExposure.lean) checks the
+sender over the two specified windows and the responder over the
+whole attempt. The window endpoints use no packet draws.
 
 Use [the two duration bounds](#probe-slots-exposed-to-link-outages)
 with the fields of `osLoad` and `osPause`, cap `hostLoadCap` and h = 0.
@@ -8244,9 +8249,14 @@ give
 
     ℓ = queueModulationRatio × hostLoadCap × exp(a + 1 + (s² + σ²)/2)
     j = min(λ_sep, λ_mix)
-    L_host = E² × (ℓ + j × (E × w + 2γ)).
+    L_host(v) = E² × (ℓ + j × (E × v + 2γ))
+    L_sender = min(L_host(w), L_host(tick) + L_host(max(0, w − D d))).
 
-The two host contributions add 2 L_host to the per-attempt allowance.
+The two windows each pay for an initial backlog. Covering both
+with the full interval can cost less, especially for short deadlines.
+[`hostPairExposure`](../lean/Unisono/Bellman/Kernel.lean) uses the
+mean (L_sender + L_host(w)) / 2 per leg. The total per attempt is
+L_sender + L_host(w).
 The same deterministic-time interval calculation bounds the long-run
 rate over the full prior. Affected slots are selected before looking
 at packet draws. Recompute the count A and the private and residual
@@ -8443,7 +8453,7 @@ backlog. No probability is divided by P(A).
 [`survivingExposure`](../lean/Unisono/Bellman/Kernel.lean) replaces
 the host and storm contribution per attempt by
 
-    q × (2 L_host + L_channel(w)) + L_medium(w₁) + L_medium(w).
+    q × (L_sender + L_host(w) + L_channel(w)) + L_medium(w₁) + L_medium(w).
 
 The medium moments already include A. Each direction receives half
 the total in [`meanPrice`](../lean/Unisono/Bellman/ProbeExposure.lean).
@@ -9070,29 +9080,30 @@ At this cutoff the remaining time r is 127.009 ms. The bounds on
 the mean and RMS are 9.155 ms and 19.765 ms, giving a crossover at
 42.671 ms. Including 0.002194 for large marks, the `linear` charge is
 0.074279 and the `quadratic` charge is 0.026412. The smaller charge
-leaves a lower estimate of 14,183.99 fresh cached slots/s. Playing
+leaves a lower estimate of 14,827.69 fresh cached slots/s. Playing
 still requires a feasible position.
 
-The arrows compare the estimates before and after using the Gaussian
-second moment in the queue, loss and timestamp calculations. Both
+The arrows compare charging the entire attempt at the sender with
+using the cheaper of that charge and the two sender windows. Both
 columns use the same six-pair resolution, deployment, controller,
 weights, duration and retry threshold.
 
 | HiFi d in ms | g in ms | Proof retries | Trials | Fresh slots/s before → after | Margin/s before → after |
 |---:|---:|---:|---:|---:|---:|
-| 137.143 | 1.667 | 1 | 24 | 13,616.62 → 14,183.99 | 464.04 → 1,338.42 |
-| 148.571 | 3.333 | 1 | 23 | 15,479.85 → 16,310.30 | 2,327.27 → 3,464.73 |
-| 160.000 | 3.333 | 2 | 22 | 15,502.19 → 16,301.08 | 2,349.61 → 3,455.50 |
-| 182.857 | 3.333 | 2 | 20 | 15,149.88 → 16,028.05 | 1,997.30 → 3,182.48 |
+| 137.143 | 1.667 | 1 | 24 | 14,183.99 → 14,827.69 | 1,338.42 → 1,982.12 |
+| 148.571 | 3.333 | 1 | 23 | 16,310.30 → 17,306.73 | 3,464.73 → 4,461.15 |
+| 160.000 | 3.333 | 2 | 22 | 16,301.08 → 17,329.38 | 3,455.50 → 4,483.80 |
+| 182.857 | 3.333 | 2 | 20 | 16,028.05 → 17,321.50 | 3,182.48 → 4,475.93 |
 
-On the default HiFi grid, 49 of 280 margins are positive, up from
-40. The largest is now at 148.571 ms, gate 2/7 and one proof retry.
-All 2,240 margins across the eight profiles increased. Each margin
-gives a budget for the unresolved costs. The receiver is unchanged.
+On the default HiFi grid, 57 of 280 margins are positive, up from
+49. The largest is at 160 ms, gate 2/7 and two proof retries. Across
+the eight profiles 1,986 of 2,240 margins increased. The rest were
+unchanged at the displayed precision. Each margin gives a budget
+for the unresolved costs. The receiver is unchanged.
 
 At the best six-pair HiFi setting, savings still require
 
-    U_full + C_best(Z, Z_g) − C_best(0, 0) < V_full + 3,464.73
+    U_full + C_best(Z, Z_g) − C_best(0, 0) < V_full + 4,483.80
 
 in cost units per second, subject to the rounding of the displayed
 estimate. The left-hand side has no proved bound of that size. A
@@ -9108,8 +9119,8 @@ sufficient target for the remaining clock term,
     Z_g < ((√(1 + b/C₀) × (Y + √K) − Y)² − K) / h.
 
 If unused service and spare delivery credit balance, the threshold
-is about 12.70 ms². Spending half the margin on net unused service
-lowers it to 6.21 ms². These are targets for a full-prior bound
+is about 16.61 ms². Spending half the margin on net unused service
+lowers it to 8.10 ms². These are targets for a full-prior bound
 on excess clock energy. They do not measure audible desynchronization.
 
 Run `unified-eval --proof-prior --profile HiFi --limits-only` and
@@ -9264,29 +9275,29 @@ choice. This keeps the entire joint balance available for bounding
 the error on the actual first crossings.
 
 The HiFi Float calculation chooses a = block duration / √ProbeBand.base.
-At 148.571 ms, 3.333 ms and one proof retry on the six-pair grid, it
+At 160 ms, 3.333 ms and two proof retries on the six-pair grid, it
 charges **7,450.00** fixed sync units/s and **149.60** units/s for
-each ms² of receiver energy per second. The budget of **8,525.30**
-would cover 56.99 ms² per second if service and credit canceled.
+each ms² of receiver energy per second. The budget of **9,544.38**
+would cover 63.80 ms² per second if service and credit canceled.
 This energy measures the interval used by the proof. The actual
 squared synchronization error can be much smaller.
 
 The `joint budget` column and the table below use the admission allowance.
 For the same HiFi row, the latency and tracking reductions from
-`playback timing` add 4.80 units/s, bringing the budget to **8,530.10**.
+`playback timing` add 5.10 units/s, bringing the budget to **9,549.48**.
 
 | Profile | Positive budgets on 280 settings | Largest joint budget per second |
 |---|---:|---:|
-| Unit | 169 | 15,476.91 |
-| HiFi | 87 | 8,525.30 |
-| Live | 82 | 6,989.19 |
-| LipSync | 0 | −229,313.12 |
-| Monitor | 0 | −60,213.48 |
-| Video | 0 | −42,309,168.00 |
-| Smooth | 82 | 6,981.04 |
-| Stage | 0 | −87,881.76 |
+| Unit | 194 | 17,059.36 |
+| HiFi | 91 | 9,544.38 |
+| Live | 121 | 8,571.63 |
+| LipSync | 0 | −227,730.67 |
+| Monitor | 0 | −58,920.03 |
+| Video | 0 | −42,308,148.92 |
+| Smooth | 120 | 8,563.49 |
+| Stage | 0 | −86,862.68 |
 
-On the six-pair HiFi grid 87 of 280 budgets are positive. The 49
+On the six-pair HiFi grid 91 of 280 budgets are positive. The 57
 positive scheduled margins above use a different residual. Neither
 count estimates the fraction of draws with successful playback.
 A negative budget means the proof would need additional credit or
@@ -9342,7 +9353,7 @@ matter.
 On seed 16, both routes were charged in full. The 1,151,994 distinct
 speaker-frame pairs earned 47,959.78 units/s. The command test added
 39.13 units/s. The receiver clock charge was 13,957.41 units/s.
-This exceeds the current budget of 8,243.05 at this cutoff with two
+This exceeds the current budget of 9,536.50 at this cutoff with two
 proof retries. Including the credit left zero due and 34,041.50 spare.
 On seed 11,
 neither route was charged in full. The 277.14 units/s of spare service
@@ -9512,14 +9523,14 @@ no effect on packets sent or playback decisions.
 
 | Profile | Deadline in ms | Proof retries | Positive budgets | Largest reading budget |
 |---|---:|---:|---:|---:|
-| Unit | 205.71 | 2 | 170 | 15,497.80 |
-| HiFi | 148.57 | 1 | 122 | 14,090.04 |
-| Live | 205.71 | 2 | 167 | 15,021.82 |
-| LipSync | 205.71 | 2 | 167 | 15,016.72 |
-| Monitor | 182.86 | 2 | 178 | 15,444.39 |
-| Video | 148.57 | 1 | 145 | 13,147.70 |
-| Smooth | 205.71 | 2 | 167 | 15,013.67 |
-| Stage | 148.57 | 1 | 152 | 14,810.32 |
+| Unit | 205.71 | 2 | 194 | 17,080.24 |
+| HiFi | 160.00 | 2 | 127 | 15,109.12 |
+| Live | 205.71 | 2 | 192 | 16,604.26 |
+| LipSync | 205.71 | 2 | 192 | 16,599.17 |
+| Monitor | 182.86 | 2 | 197 | 16,737.84 |
+| Video | 160.00 | 2 | 156 | 14,166.78 |
+| Smooth | 205.71 | 2 | 192 | 16,596.12 |
+| Stage | 160.00 | 2 | 168 | 15,829.39 |
 
 The new budget leaves the latency and tracking terms in the residual.
 To compare the tests, include the matching unpaid cost and spare credit
@@ -9527,8 +9538,8 @@ in each. A positive budget alone does not establish that the new
 bound is tighter or that the controller beats silence.
 
 The replay table below uses gate 2/7 and seeds 0 through 7 for each
-profile. It predates the Gaussian second moment refinement and uses
-160 ms for HiFi, Video and Stage, with the other deadlines as above.
+profile. It predates the Gaussian second moment and sender window
+refinements and uses the deadlines in the table above.
 For example, run
 
 ```sh

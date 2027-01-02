@@ -1243,52 +1243,51 @@ def routeObstacle (z d forward : ℝ) (s : Time) (screen : ProbeScreen := .outag
   obstructionAt dep p dep.sender (dep.host r) z forward s screen mac ∨
     obstructionAt dep p (dep.host r) dep.sender z (d-forward) s screen mac
 
-/-- Each host can send on one leg and receive on the other. Test
-both hosts over the whole slot, just like the MAC queue. FIFO waits
-matter only while the host can meet its one-way deadline. -/
-def queuesClear (i j : H) (x y endFifo : ℝ) (screen : ProbeScreen) : Prop :=
+/-- The sending host needs an empty queue at transmission and the
+receiving host at the delivery deadline. The two windows can differ
+because a reply uses the time left after the actual ping delay. -/
+def queuesClear (i j : H) (x y endFifo sendEnd receiveStart : ℝ) (screen : ProbeScreen) : Prop :=
   (∀ u, x < rs u → rs u ≤ y → screen.stalls = true →
     Processes.backlog (PathSample.macHolPaused (extractHyper p.1) (extractDyn p.2) i j) u = 0) ∧
   (∀ u, x < rs u → rs u ≤ endFifo → screen.fifoPaid = true →
     Processes.backlog (PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j) u = 0) ∧
-  (∀ u, x < rs u → rs u ≤ y → screen.hostsPaid = true →
-    Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) i) u = 0 ∧
-    Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) j) u = 0) ∧
+  ((∀ u, x < rs u → rs u ≤ sendEnd → screen.hostsPaid = true →
+    Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) i) u = 0) ∧
+   (∀ u, receiveStart < rs u → rs u ≤ y → screen.hostsPaid = true →
+    Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) j) u = 0)) ∧
   (∀ u, x < rs u → rs u ≤ endFifo → screen = .storms →
     Processes.backlog (PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) i) u = 0) ∧
   (∀ u, x < rs u → rs u ≤ y → screen = .storms →
     Processes.backlog (PathSample.channelStorm (extractHyper p.1) (extractDyn p.2)) u = 0)
 
-private theorem physical_mono {i j : H} {t d δ : ℝ} {q : ℕ}
-    (ho : physicalObstacle dep p i j t q d) (hδ : δ ≤ d) : physicalObstacle dep p i j t q δ :=
-  ho.imp_right fun h => h.imp_right fun h => h.imp (hδ.trans_lt ·) fun ⟨a,h,ha⟩ =>
-    ⟨a,h,hδ.trans_lt ha⟩
-
-/-- A timely kernel arrival falls inside the attempt. On an interval
-clear of receiver backlog the userspace observation has the same time. -/
+/-- FIFO order makes a pause harmless if the receiver has drained its
+queue by the deadline, even when the packet arrived during the pause. -/
 private theorem late_at_kernel {i j : H} {t a δ : ℝ} {q : ℕ}
     (ha : (W).network.deliver i j t q = some a) (hlate : δ < a-t)
-    (hc : ∀ u, t ≤ u → u-t ≤ δ →
-      Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) j) u = 0) :
+    (hc : Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) j) (t+δ) = 0) :
     δ < PathSample.reaches (extractHyper p.1) (extractDyn p.2) dep i j t q - t := by
   by_contra! h
-  have he := hc _ (PathSample.s_lt_reaches (extractHyper p.1) (extractDyn p.2) dep i j t q).le h
+  have he : PathSample.observed (extractHyper p.1) (extractDyn p.2) dep i j t q ≤
+      t + δ + Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) j) (t+δ) :=
+    Processes.handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..)
+      (sub_le_iff_le_add'.mp h)
+  rw [hc,add_zero] at he
   change PathSample.delivery (extractHyper p.1) (extractDyn p.2) dep i j t q = some a at ha
   unfold PathSample.delivery at ha
   split at ha
   · contradiction
-  rw [Option.some.injEq,PathSample.observed,he,add_zero] at ha
-  rw [← ha] at hlate
-  exact h.not_gt hlate
+  rw [Option.some.injEq] at ha
+  exact hlate.not_ge (sub_le_iff_le_add'.mpr (ha.ge.trans he))
 
 /-- If propagation reaches the reference point in time, both storm
 checks are inside the slot. A loss then needs an outage. Any surviving
 late delivery is late at the kernel with all these queues empty. -/
-private theorem point_after_storms {mac : Option ℝ} {i j : H} {t x y f d δ z : ℝ} {q : ℕ}
-    (ho : physicalObstacle dep p i j t q δ) (he : ¬extreme i j q (.screen z mac) p)
+private theorem point_after_storms {mac : Option ℝ} {i j : H} {t x y f d δ z m l : ℝ} {q : ℕ}
+    (ho : physicalObstacle dep p i j t q d) (he : ¬extreme i j q (.screen z mac) p)
     (hd : 0 ≤ d) (hδ : δ ≤ d) (hl : x < rs t)
+    (hsend : rs t ≤ m) (hend : l < rs (t+d))
     (hu : ∀ s, t ≤ s → s-t ≤ d → rs s ≤ y)
-    (huF : ∀ s, t ≤ s → s-t ≤ d → rs s ≤ f) (hc : queuesClear dep p i j x y f .storms) :
+    (huF : ∀ s, t ≤ s → s-t ≤ d → rs s ≤ f) (hc : queuesClear dep p i j x y f m l .storms) :
     obstructionAt dep p i j z δ t .storms mac := by
   let θ := extractHyper p.1
   let ω := extractDyn p.2
@@ -1296,7 +1295,7 @@ private theorem point_after_storms {mac : Option ℝ} {i j : H} {t x y f d δ z 
   have ht := hu t le_rfl (by rw [sub_self]; exact hd)
   have hf := huF t le_rfl (by rw [sub_self]; exact hd)
   have hlv : PathSample.leaves θ ω i t = t :=
-    add_eq_left.mpr (hc.2.2.1 t hl ht rfl).1
+    add_eq_left.mpr (hc.2.2.1.1 t hl hsend rfl)
   have hrel : PathSample.released θ ω i j t = t := by
     rw [PathSample.released,hlv]
     exact add_eq_left.mpr (hc.2.1 t hl hf rfl)
@@ -1319,33 +1318,33 @@ private theorem point_after_storms {mac : Option ℝ} {i j : H} {t x y f d δ z 
       rw [PathSample.channelTime,hlv]
     rw [hlv,hv,hm,hch] at hbad
     exact ((lt_irrefl (0 : ℝ)) (hbad.1.elim id id)).elim
-  · change δ < PathSample.released θ ω i j t - t at hr
-    rw [hrel] at hr
-    exact (hct (hr.trans_le (sub_le_sub_right htct _))).elim
-  refine .inr (.inr ⟨hlv,hrel,hc.1 t hl ht rfl,hm,hch,q,a,he,ha,hlate,?_⟩)
-  exact late_at_kernel dep p ha hlate fun u htu htime =>
-    (hc.2.2.1 u (hl.trans_le (((W).clock dep.sender).strictMono.monotone htu))
-      (hu u htu (htime.trans hδ)) rfl).2
+  · change d < PathSample.released θ ω i j t - t at hr
+    rw [hrel,sub_self] at hr
+    exact (hr.not_ge hd).elim
+  refine .inr (.inr ⟨hlv,hrel,hc.1 t hl ht rfl,hm,hch,q,a,he,ha,hδ.trans_lt hlate,?_⟩)
+  exact hδ.trans_lt (late_at_kernel dep p ha hlate
+    (hc.2.2.1.2 _ hend (hu _ (le_add_of_nonneg_right hd) (add_sub_cancel_left ..).le) rfl))
 
-private theorem point_of_obstacle {mac : Option ℝ} {i j : H} {t x y f d δ z : ℝ} {q : ℕ} {screen : ProbeScreen}
-    (ho : physicalObstacle dep p i j t q δ) (he : ¬extreme i j q (.screen z mac) p)
+private theorem point_of_obstacle {mac : Option ℝ} {i j : H} {t x y f d δ z m l : ℝ} {q : ℕ} {screen : ProbeScreen}
+    (ho : physicalObstacle dep p i j t q d) (he : ¬extreme i j q (.screen z mac) p)
     (hd : 0 ≤ d) (hδ : δ ≤ d) (hl : x < rs t)
+    (hsend : rs t ≤ m) (hend : l < rs (t+d))
     (hu : ∀ s, t ≤ s → s-t ≤ d → rs s ≤ y)
-    (huF : ∀ s, t ≤ s → s-t ≤ d → rs s ≤ f) (hc : queuesClear dep p i j x y f screen) :
+    (huF : ∀ s, t ≤ s → s-t ≤ d → rs s ≤ f) (hc : queuesClear dep p i j x y f m l screen) :
     ∃ s, x < rs s ∧ rs s ≤ y ∧ obstructionAt dep p i j z δ s screen mac := by
   let lv := PathSample.leaves (extractHyper p.1) (extractDyn p.2) i t
   let rel := PathSample.released (extractHyper p.1) (extractDyn p.2) i j t
   have ht := hu t le_rfl (by rw [sub_self]; exact hd)
   by_cases hs : screen = .storms
   · subst screen
-    exact ⟨t,hl,ht,point_after_storms dep p ho he hd hδ hl hu huF hc⟩
+    exact ⟨t,hl,ht,point_after_storms dep p ho he hd hδ hl hsend hend hu huF hc⟩
   simp only [obstructionAt,ite_eq_right hs]
   have hlv : t ≤ lv := le_add_of_nonneg_right (backlog_nonneg _ _)
   have hrel : lv ≤ rel := le_add_of_nonneg_right (backlog_nonneg _ _)
   have h₁ := hl.trans_le (((W).clock dep.sender).strictMono.monotone hlv)
   have prompt (hs : screen = .hosts) : lv = t := by
     change t + _ = t
-    rw [(hc.2.2.1 t hl ht (congrArg ProbeScreen.hostsPaid hs)).1,add_zero]
+    rw [hc.2.2.1.1 t hl hsend (congrArg ProbeScreen.hostsPaid hs),add_zero]
   have free (htime : lv - t ≤ δ) (hs : screen.fifoPaid = true) : rel = lv := by
     have hb := hc.2.1 lv h₁ (huF lv hlv (htime.trans hδ)) hs
     change lv + _ = lv
@@ -1363,14 +1362,13 @@ private theorem point_of_obstacle {mac : Option ℝ} {i j : H} {t x y f d δ z :
   · exact ⟨rel,h₂,h₃,.inl (of_decide_eq_true hout)⟩
   · exact ⟨lv,h₁,(((W).clock dep.sender).strictMono.monotone hrel).trans h₃,
       .inr (.inl (of_decide_eq_true hs))⟩
-  · exact (hr hr').elim
+  · exact (hr (hδ.trans_lt hr')).elim
   have noFifo := free ((sub_le_sub_right hrel _).trans (le_of_not_gt hr))
   refine ⟨t,hl,ht,.inr (.inr (.inr ⟨le_of_not_gt hr,⟨hc.1 rel h₂ h₃,noFifo⟩,
-    q,a,he,ha,hlate,fun hs =>
+    q,a,he,ha,hδ.trans_lt hlate,fun hs =>
       ⟨(noFifo (congrArg ProbeScreen.fifoPaid hs)).trans (prompt hs),?_⟩⟩))⟩
-  exact late_at_kernel dep p ha hlate fun u htu htime =>
-    (hc.2.2.1 u (hl.trans_le (((W).clock dep.sender).strictMono.monotone htu))
-      (hu u htu (htime.trans hδ)) (congrArg ProbeScreen.hostsPaid hs)).2
+  exact hδ.trans_lt (late_at_kernel dep p ha hlate (hc.2.2.1.2 _ hend
+    (hu _ (le_add_of_nonneg_right hd) (add_sub_cancel_left ..).le) (congrArg ProbeScreen.hostsPaid hs)))
 
 private theorem slot_end {x t s d : ℝ} (hu : rs t ≤ x + (tp).tick)
     (ht : t ≤ s) (hs : s-t ≤ d + E*(tp).tick) :
@@ -1381,11 +1379,26 @@ private theorem slot_end {x t s d : ℝ} (hu : rs t ≤ x + (tp).tick)
   rw [rtt_eq]
   linarith only [hu,hb]
 
+/-- The ping used a-t of the round trip. The responder waits b-a,
+so the reply deadline is at least d seconds after sending the ping. -/
+private theorem reply_deadline_after {t x a b d : ℝ} (hl : x < rs t)
+    (hab : a ≤ b) (hd : 0 ≤ d) :
+    x + replyDeadlineStart d < rs (b + (d - (a-t))) := by
+  have htime : d ≤ b + (d - (a-t)) - t := by linarith only [hab]
+  have ht := (unifiedWorld_clock_sub_bounds dep p dep.sender
+    (sub_nonneg.mp (hd.trans htime))).1
+  have h := (mul_le_mul_of_nonneg_left htime (Real.exp_pos _).le).trans ht
+  rw [replyDeadlineStart,maxClockLogRateK_eq]
+  change x + D * d < _
+  linarith only [hl,h]
+
 include hk in
 theorem obstacle_of_attempt {mac : Option ℝ} {d z x forward : ℝ} {screen : ProbeScreen} (hf : Fits tp d)
     (hforward : forward ≤ d) (h : physicalAttempt dep la c kn r p d z x mac)
-    (hc : queuesClear dep p dep.sender (dep.host r) x (x + attemptSpan tp d) (x + replyLag tp d) screen)
-    (hc' : queuesClear dep p (dep.host r) dep.sender x (x + attemptSpan tp d) (x + attemptSpan tp d) screen) :
+    (hc : queuesClear dep p dep.sender (dep.host r) x (x + attemptSpan tp d) (x + replyLag tp d)
+      (x + (tp).tick) x screen)
+    (hc' : queuesClear dep p (dep.host r) dep.sender x (x + attemptSpan tp d) (x + attemptSpan tp d)
+      (x + attemptSpan tp d) (x + replyDeadlineStart d) screen) :
     ∃ s, x < rs s ∧ rs s ≤ x + attemptSpan tp d ∧ routeObstacle dep r p z d forward s screen mac := by
   obtain ⟨_,t,q,hl,hu,_,he,ho⟩ := h
   have ht := tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos
@@ -1398,22 +1411,28 @@ theorem obstacle_of_attempt {mac : Option ℝ} {d z x forward : ℝ} {screen : P
     rw [replyLag,maxClockLogRateK_eq]
     change rs s ≤ x + (E*d + (tp).tick)
     linarith only [hu,hb]
-  have first (ho : physicalObstacle dep p dep.sender (dep.host r) t q forward) :
+  have first {v : ℝ} (hn : 0 ≤ v) (hv : v ≤ d) (hsplit : forward ≤ v)
+      (ho : physicalObstacle dep p dep.sender (dep.host r) t q v) :
       ∃ s, x < rs s ∧ rs s ≤ x + attemptSpan tp d ∧ routeObstacle dep r p z d forward s screen mac := by
-    obtain ⟨s,hs,hy,hw⟩ := point_of_obstacle dep p ho he hf.nonneg hforward hl hu' ping hc
+    have hend := hl.trans_le (((W).clock dep.sender).strictMono.monotone
+      (show t ≤ t + v from le_add_of_nonneg_right hn))
+    obtain ⟨s,hs,hy,hw⟩ := point_of_obstacle dep p ho he hn hsplit hl hu hend
+      (fun s h hu => hu' s h (hu.trans hv)) (fun s h hu => ping s h (hu.trans hv)) hc
     exact ⟨s,hs,hy,.inl hw⟩
   rcases ho with h|⟨a,ha,hd,_,b,v,_,hab,hb,_,_,hv,hr⟩
-  · exact first (physical_mono dep p h hforward)
-  obtain ⟨hta,htb,_⟩ := reply_inside dep la c kn p r hu ha hd hab hb
+  · exact first hf.nonneg le_rfl hforward h
+  obtain ⟨hta,htb,hbu⟩ := reply_inside dep la c kn p r hu ha hd hab hb
   by_cases h : forward < a-t
-  · exact first (.inr (.inr (.inr ⟨a,ha,h⟩)))
+  · have hreach := (W).network.reach_mem _ _ _ _ _ ha
+    have hpos := sub_pos.mpr (hreach.1.trans_le hreach.2)
+    exact first (le_max_left ..) (max_le hf.nonneg hforward) (le_max_right ..)
+      (.inr (.inr (.inr ⟨a,ha,max_lt hpos h⟩)))
   have hwait := clock_duration dep p (dep.host r) ht.le (sub_le_iff_le_add'.mpr hb)
   have hres := sub_le_sub_left (le_of_not_gt h) d
   have reply (s) (hbs : b ≤ s) (hstep : s-b ≤ d-(a-t)) : rs s ≤ x + attemptSpan tp d :=
     slot_end dep la c kn p hu (hta.trans (hab.trans hbs)) (by linarith only [hwait,hstep])
-  obtain ⟨s,hs,hy,hw⟩ := point_of_obstacle dep p (physical_mono dep p hr hres) hv
-    (sub_nonneg.mpr hd) hres
-    (hl.trans_le htb) reply reply hc'
+  obtain ⟨s,hs,hy,hw⟩ := point_of_obstacle dep p hr hv (sub_nonneg.mpr hd) hres
+    (hl.trans_le htb) hbu (reply_deadline_after dep p hl hab hf.nonneg) reply reply hc'
   exact ⟨s,hs,hy,.inr hw⟩
 
 include hk in

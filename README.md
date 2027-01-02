@@ -405,11 +405,14 @@ The `playback timing` row reuses those deadlines for latency and target
 tracking. It keeps each speaker's own clock error, including frames heard
 by only one speaker. Such frames pay zero for synchronization.
 
-The [Gaussian second moment](docs/theorems.md#which-probes-cover-playback)
-reduces the allowance for queues and device timestamps. In the 48 kHz
-HiFi example, the Float upper estimate falls from 544,621 to **533,542
-cost units/s** on the same receiver. Synchronization accounts for 532,982
-of that amount. Silence costs about 48,000 units/s. This remains a
+The sender can pause while a probe is in flight. If the ping left
+on time and the sender's queue has drained by the reply deadline,
+that pause cannot make a timely reply late. [Checking those two
+windows](docs/theorems.md#including-both-hosts) reduces the 48 kHz
+HiFi [Float upper estimate](docs/theorems.md#which-probes-cover-playback)
+from 533,542 to **526,269 cost units/s** on the same receiver.
+Synchronization accounts for 525,709 of that amount. Silence costs
+about 48,000 units/s. This remains a
 **coarse finiteness bound**. The separate
 [savings calculation](docs/theorems.md#shared-budget-for-a-clock-probe-and-its-reply)
 still needs bounds on foregone playback and excess clock error.
@@ -1127,17 +1130,17 @@ probes. [Counting that overlap](docs/theorems.md#overlapping-probe-intervals)
 reduces the price of a missing clock update even when the tests visit
 the packets out of order. The controller and all five weights are unchanged.
 
-At a 148.571 ms probe deadline, a 3.333 ms cutoff and one proof retry,
-the default HiFi calculation uses 56 of 85 queue slots and keeps 23
-distinct trials per test. The Float lower estimate is **16,310 fresh
+At a 160 ms probe deadline, a 3.333 ms cutoff and two proof retries,
+the default HiFi calculation uses 54 of 81 queue slots and keeps 22
+distinct trials per test. The Float lower estimate is **17,329 fresh
 cached slots/s**. These slots have audio and a fresh clock. The receiver
 still needs a feasible playback position to use them.
 
 At that setting the **intermediate margin** against silence increases
-from **+2,327 to +3,465 cost units/s** with the Gaussian second moment.
+from **+3,456 to +4,484 cost units/s** with the two sender windows.
 The margin includes source credit and scheduled synchronization. On
-the default six-pair HiFi grid, 49 of 280 proof settings have a positive
-margin, up from 40. These are different bounds on the same receiver.
+the default six-pair HiFi grid, 57 of 280 proof settings have a positive
+margin, up from 49. These are different bounds on the same receiver.
 
 **Savings over silence are still unproved.** The cost of unused
 service and excess clock error must fit within the margin plus spare
@@ -1165,11 +1168,11 @@ plus the lower rate of that combined credit is at most the cost of silence.
 We still need a lower bound on sustained playback and an upper bound
 on the timing cost to establish savings by this route.
 
-The `joint budget` column at the 148.571 ms setting is **8,525 cost
+The `joint budget` column at the 160 ms setting is **9,544 cost
 units/s**. It must cover the full receiver clock charge and the remaining
 service cost, after credit. Using the per-speaker estimates in
-`playback timing` adds 4.80 units/s to that budget in HiFi.
-The +3,465 margin above pays part of the clock cost up front.
+`playback timing` adds 5.10 units/s to that budget in HiFi.
+The +4,484 margin above pays part of the clock cost up front.
 Comparing those two numbers alone cannot tell us which bound is
 better. Neither proves savings over silence.
 The `ClockBalance` rows with a deadline and cutoff show the outstanding

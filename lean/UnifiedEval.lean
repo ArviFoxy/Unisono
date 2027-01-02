@@ -6512,6 +6512,17 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     "include the persistent log-period, each endpoint and direction, and reserve two waits"
   let pass := ProbeGrid.routePass pi gate 6
   let (os,starts) : Float × Float := hostPauseMoments
+  let whole := ProbeGrid.slotExposure cfg test pad os starts
+  let ping := ProbeGrid.exposureAt cfg test.tick os starts
+  let last := ProbeGrid.attemptSpan test pad - pad / fast
+  let reply := ProbeGrid.exposureAt cfg last os starts
+  let split := ProbeGrid.senderHostExposure cfg test pad os starts
+  check (0 < last && close split (ping+reply) && split < whole &&
+      close (ProbeGrid.hostPairExposure cfg test pad os starts) ((split+whole)/2) &&
+      !close split (ping + ProbeGrid.exposureAt cfg (ProbeGrid.attemptSpan test pad - pad) os starts) &&
+      close (ProbeGrid.senderHostExposure cfg test 0 os starts)
+        (ProbeGrid.slotExposure cfg test 0 os starts))
+    "a slow clock widens the reply window, while adjacent windows share the backlog charge"
   let (ch,rf) : Float × Float := ProbeGrid.channelMoments
   let hosts := ProbeGrid.routeHostMoments pi gate 6
   let channel := ProbeGrid.routeChannelMoments pi gate 6
@@ -11695,7 +11706,7 @@ private def reportPlaybackExposure (cfg : AlgConfig (Fin H) R Float) (p : Derive
     let both := ProbeGrid.legExposure cfg p pi d gate pairs true
     let link := ProbeGrid.fifoExposure cfg p pi d gate pairs
     let host := ProbeGrid.routeHostMoments pi gate pairs
-    let pause := ProbeGrid.slotExposure cfg p d host.1 host.2
+    let pause := ProbeGrid.hostPairExposure cfg p d host.1 host.2
     let medium := ProbeGrid.stormExposureWith cfg p pi d gate pairs (0,0)
     let other := ProbeGrid.survivingExposure cfg p pi d gate pairs
     let total := ProbeGrid.combinedShare slots (link + other) line
@@ -13765,7 +13776,7 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       let mut headerFifo := 0.0
       let (hostWork,hostStarts) : Float × Float := hostPauseMoments
       let raw := queueMoments population.hostLoadCap 1 1 population.osLoad population.osPause
-      let separateHost := ProbeGrid.slotExposure cfg p d (queueModulationRatio*raw.1) (queueModulationRatio*raw.2)
+      let separateHost := ProbeGrid.hostPairExposure cfg p d (queueModulationRatio*raw.1) (queueModulationRatio*raw.2)
       let mut headerHosts := 0.0
       let mut headerRaw := 0.0
       let mut headerStorms := 0.0

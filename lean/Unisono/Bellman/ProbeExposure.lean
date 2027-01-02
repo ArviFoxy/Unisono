@@ -669,28 +669,61 @@ consecutive subset, which can overlap other intervals. Anchor the
 first slot to the capture, before any packet draws are revealed. -/
 def offsetAt (d : ℝ) (l : ℕ) : ℝ := -back + l * w d
 
+local notation "lastWidth" d:max => max (0 : ℝ) (w d - replyDeadlineStart d)
+
+/-- For the ping's host require a hit in the whole attempt and in
+one of the two windows that contain the send and reply deadline.
+Either accounting can therefore pay for the same mask. -/
+def hostHit (i j : H) (ping : Bool) (x d : ℝ) (p : U) (n : ℕ) : Prop :=
+  touched dep i j .host x (w d) p n ∧
+    (ping = false ∨ touched dep i j .host x (tp).tick p n ∨
+      touched dep i j .host (x + replyDeadlineStart d) (lastWidth d) p n)
+
+def hostBill (i j : H) (ping : Bool) (B x d : ℝ) (p : U) (n : ℕ) : ℝ≥0∞ :=
+  let all := touchCharge dep i j .host B x (w d) p n
+  if ping then min all (touchCharge dep i j .host B x (tp).tick p n +
+    touchCharge dep i j .host B (x + replyDeadlineStart d) (lastWidth d) p n)
+  else all
+
+private theorem hostBill_ge {i j : H} {ping : Bool} {B x d : ℝ} {p : U} {n : ℕ}
+    (hg : p ∈ Transit.gate i j B) (ha : hostHit dep la c kn i j ping x d p n) :
+    1 ≤ hostBill dep la c kn i j ping B x d p n := by
+  have ge (a v) (h : touched dep i j .host a v p n) :
+      1 ≤ touchCharge dep i j .host B a v p n := (ite_eq_left ⟨hg,h⟩).ge
+  cases ping
+  · exact ge _ _ ha.1
+  refine le_min (ge _ _ ha.1) ?_
+  rcases ha.2 with h|h|h
+  · cases h
+  · exact le_add_right (ge _ _ h)
+  exact le_add_left (ge _ _ h)
+
 /-- Select on queue paths alone. Packet marks are still private
 when the identity and number of unexposed attempts become known. -/
-def hitLeg (i j : H) (x width fifoWidth : ℝ) (p : U) (n : ℕ) : Prop :=
-  touched dep i j .outage x width p n ∨
-    (screen.stalls = true ∧ touched dep i j .stall x width p n) ∨
+def hitLeg (i j : H) (ping : Bool) (x d fifoWidth : ℝ) (p : U) (n : ℕ) : Prop :=
+  touched dep i j .outage x (w d) p n ∨
+    (screen.stalls = true ∧ touched dep i j .stall x (w d) p n) ∨
     (screen.fifoPaid = true ∧ touched dep i j .fifo x fifoWidth p n) ∨
-    (screen.hostsPaid = true ∧ touched dep i j .host x width p n) ∨
+    (screen.hostsPaid = true ∧ hostHit dep la c kn i j ping x d p n) ∨
     (screen = .storms ∧ touched dep i j .medium x fifoWidth p n)
 
-private theorem hitLeg_meas (i j : H) (x width fifoWidth : ℝ) (n : ℕ) :
-    MeasurableSet {p | hitLeg dep screen i j x width fifoWidth p n} :=
-  (touched_meas dep i j .outage x width n).union
-    (((MeasurableSet.const _).inter (touched_meas dep i j .stall x width n)).union
+private theorem hitLeg_meas (i j : H) (ping : Bool) (x d fifoWidth : ℝ) (n : ℕ) :
+    MeasurableSet {p | hitLeg dep la c kn screen i j ping x d fifoWidth p n} := by
+  have hh : MeasurableSet {p | hostHit dep la c kn i j ping x d p n} :=
+    (touched_meas dep i j .host x (w d) n).inter ((MeasurableSet.const _).union
+      ((touched_meas dep i j .host x (tp).tick n).union
+        (touched_meas dep i j .host (x + replyDeadlineStart d) (lastWidth d) n)))
+  exact (touched_meas dep i j .outage x (w d) n).union
+    (((MeasurableSet.const _).inter (touched_meas dep i j .stall x (w d) n)).union
       (((MeasurableSet.const _).inter (touched_meas dep i j .fifo x fifoWidth n)).union
-        (((MeasurableSet.const _).inter (touched_meas dep i j .host x width n)).union
+        (((MeasurableSet.const _).inter hh).union
           ((MeasurableSet.const _).inter (touched_meas dep i j .medium x fifoWidth n)))))
 
-def legBill (i j : H) (B x width fifoWidth : ℝ) (p : U) (n : ℕ) : ℝ≥0∞ :=
-  let loss := touchCharge dep i j .outage B x width p n
-  let base := if screen.stalls then loss + touchCharge dep i j .stall B x width p n else loss
+def legBill (i j : H) (ping : Bool) (B x d fifoWidth : ℝ) (p : U) (n : ℕ) : ℝ≥0∞ :=
+  let loss := touchCharge dep i j .outage B x (w d) p n
+  let base := if screen.stalls then loss + touchCharge dep i j .stall B x (w d) p n else loss
   let links := if screen.fifoPaid then base + touchCharge dep i j .fifo B x fifoWidth p n else base
-  let hosts := if screen.hostsPaid then links + touchCharge dep i j .host B x width p n else links
+  let hosts := if screen.hostsPaid then links + hostBill dep la c kn i j ping B x d p n else links
   if screen = .storms then hosts + touchCharge dep i j .medium B x fifoWidth p n else hosts
 
 omit pop support [DecidableEq H] in
@@ -700,9 +733,9 @@ private theorem extendBill (P : Prop) [Decidable P] {a b : ℝ≥0∞} (h : 1 �
   · exact le_add_right h
   exact h
 
-private theorem legBill_ge {i j : H} {p : U} {B x width f : ℝ} {n : ℕ}
-    (hg : p ∈ Transit.gate i j B) (ha : hitLeg dep screen i j x width f p n) :
-    1 ≤ legBill dep screen i j B x width f p n := by
+private theorem legBill_ge {i j : H} {ping : Bool} {p : U} {B x d f : ℝ} {n : ℕ}
+    (hg : p ∈ Transit.gate i j B) (ha : hitLeg dep la c kn screen i j ping x d f p n) :
+    1 ≤ legBill dep la c kn screen i j ping B x d f p n := by
   unfold legBill
   have covered (kind u) (h : touched dep i j kind x u p n) :
       touchCharge dep i j kind B x u p n = 1 := ite_eq_left ⟨hg,h⟩
@@ -715,20 +748,20 @@ private theorem legBill_ge {i j : H} {p : U} {B x width f : ℝ} {n : ℕ}
     rw [ite_eq_left hf,covered _ _ h]
     exact le_add_left le_rfl
   · refine extendBill _ ?_
-    rw [ite_eq_left hh,covered _ _ h]
-    exact le_add_left le_rfl
+    rw [ite_eq_left hh]
+    exact le_add_left (hostBill_ge dep la c kn hg h)
   rw [ite_eq_left hm,covered _ _ h]
   exact le_add_left le_rfl
 
-/-- The outgoing and returning legs can have different FIFO windows.
-Charge each host once per attempt, on its outgoing leg, for the full
-window that contains both its send and any timely receipt. -/
-def sidePrice (d B f : ℝ) (pairs : ℕ) : ℝ :=
+/-- Each side pays once for its host, including its receiving window. -/
+def sidePrice (ping : Bool) (d B f : ℝ) (pairs : ℕ) : ℝ :=
   let base := legExposure cfg tp Real.pi d B pairs screen.stalls
   let rate := routeFifoMoments Real.pi B pairs
   let links := if screen.fifoPaid then base + exposureAt cfg f rate.1 rate.2 else base
   let host := routeHostMoments Real.pi B pairs
-  let hosts := if screen.hostsPaid then links + slotExposure cfg tp d host.1 host.2 else links
+  let pause := if ping then senderHostExposure cfg tp d host.1 host.2
+    else slotExposure cfg tp d host.1 host.2
+  let hosts := if screen.hostsPaid then links + pause else links
   let medium := mediumMoments Real.pi B pairs
   if screen = .storms then hosts + exposureAt cfg f medium.1 medium.2 else hosts
 
@@ -737,7 +770,7 @@ def meanPrice (d B : ℝ) (pairs : ℕ) : ℝ :=
   | .storms => fifoExposure cfg tp Real.pi d B pairs + survivingExposure cfg tp Real.pi d B pairs
   | .hosts =>
     let h := routeHostMoments Real.pi B pairs
-    fifoExposure cfg tp Real.pi d B pairs + slotExposure cfg tp d h.1 h.2
+    fifoExposure cfg tp Real.pi d B pairs + hostPairExposure cfg tp d h.1 h.2
   | .fifo => fifoExposure cfg tp Real.pi d B pairs
   | _ => legExposure cfg tp Real.pi d B pairs screen.stalls
 
@@ -751,8 +784,8 @@ private theorem ping_nonneg (hk : TightKnobsValid kn) {d : ℝ} (hd : 0 ≤ d) :
 omit support [DecidableEq H] in
 private theorem meanPrice_sum (d B : ℝ) (pairs : ℕ) :
     let avg := meanPrice dep la c kn screen d B pairs
-    let legs := sidePrice dep la c kn screen d B (replyLag tp d) pairs +
-      sidePrice dep la c kn screen d B (w d) pairs
+    let legs := sidePrice dep la c kn screen true d B (replyLag tp d) pairs +
+      sidePrice dep la c kn screen false d B (w d) pairs
     let ch := routeChannelMoments Real.pi B pairs
     avg + avg = if screen = .storms then legs + slotExposure cfg tp d ch.1 ch.2 else legs := by
   let a := legExposure cfg tp Real.pi d B pairs true
@@ -761,48 +794,60 @@ private theorem meanPrice_sum (d B : ℝ) (pairs : ℕ) :
   let y := slotExposure cfg tp d rate.1 rate.2
   let host := routeHostMoments Real.pi B pairs
   let h := slotExposure cfg tp d host.1 host.2
+  let s := senderHostExposure cfg tp d host.1 host.2
+  let avg := (s+h)/(1+1)
   cases screen
   · rfl
   · rfl
   · change a + (x+y)/(1+1) + (a + (x+y)/(1+1)) = a + x + (a+y)
     ring
-  · change a + (x+y)/(1+1) + h + (a + (x+y)/(1+1) + h) = a + x + h + (a+y+h)
+  · change a + (x+y)/(1+1) + avg + (a + (x+y)/(1+1) + avg) = a + x + s + (a+y+h)
+    unfold avg
     ring
   let medium := mediumMoments Real.pi B pairs
   let front := exposureAt cfg (replyLag tp d) medium.1 medium.2
   let rear := slotExposure cfg tp d medium.1 medium.2
   let ch := routeChannelMoments Real.pi B pairs
   let both := slotExposure cfg tp d ch.1 ch.2
-  let price := a + (x+y)/(1+1) + (h + (front+rear+both)/(1+1))
-  change price + price = a + x + h + front + (a+y+h+rear) + both
-  unfold price
+  let price := a + (x+y)/(1+1) + (avg + (front+rear+both)/(1+1))
+  change price + price = a + x + s + front + (a+y+h+rear) + both
+  unfold price avg
   ring
 
-private theorem legBill_rate (i j : H) (hij : i ≠ j) {d f : ℝ}
-    (B x : ℝ) (hw : 0 ≤ w d) (hf : 0 ≤ f) (pairs : ℕ) :
-    Charge dep (legBill dep screen i j B x (w d) f)
-      (sidePrice dep la c kn screen d B f pairs) := by
-  have h (kind) {u : ℝ} (hu : 0 ≤ u) : Charge dep (touchCharge dep i j kind B x u)
+private theorem legBill_rate (i j : H) (hij : i ≠ j) (ping : Bool) {d f : ℝ}
+    (B x : ℝ) (hw : 0 ≤ w d) (hf : 0 ≤ f) (ht : 0 ≤ (tp).tick) (pairs : ℕ) :
+    Charge dep (legBill dep la c kn screen i j ping B x d f)
+      (sidePrice dep la c kn screen ping d B f pairs) := by
+  have h (kind) {u : ℝ} (hu : 0 ≤ u) (start : ℝ := x) : Charge dep (touchCharge dep i j kind B start u)
       (exposureAt cfg u (queueRates kind B pairs).1 (queueRates kind B pairs).2) := by
     rw [exposureAt,maxClockLogRateK_eq]
-    exact touch_rate dep i j kind hij B x hu pairs
+    exact touch_rate dep i j kind hij B start hu pairs
+  have hosts : Charge dep (hostBill dep la c kn i j ping B x d)
+      (let host := routeHostMoments Real.pi B pairs
+       if ping then senderHostExposure cfg tp d host.1 host.2
+       else slotExposure cfg tp d host.1 host.2) := by
+    cases ping
+    · exact h .host hw
+    exact (h .host hw).min ((h .host ht).add
+      (h .host (le_max_left 0 (w d - replyDeadlineStart d)) (x + replyDeadlineStart d)))
   cases screen
   · exact h .outage hw
   · exact (h .outage hw).add (h .stall hw)
   · exact ((h .outage hw).add (h .stall hw)).add (h .fifo hf)
-  · exact (((h .outage hw).add (h .stall hw)).add (h .fifo hf)).add (h .host hw)
-  exact ((((h .outage hw).add (h .stall hw)).add (h .fifo hf)).add (h .host hw)).add (h .medium hf)
+  · exact (((h .outage hw).add (h .stall hw)).add (h .fifo hf)).add hosts
+  exact ((((h .outage hw).add (h .stall hw)).add (h .fifo hf)).add hosts).add (h .medium hf)
 
 def affected (d : ℝ) (p : U) (n l : ℕ) : Prop :=
   let x := offsetAt dep la c kn τ d l
-  hitLeg dep screen i₀ j₀ x (w d) (replyLag tp d) p n ∨
-    hitLeg dep screen j₀ i₀ x (w d) (w d) p n ∨
+  hitLeg dep la c kn screen i₀ j₀ true x d (replyLag tp d) p n ∨
+    hitLeg dep la c kn screen j₀ i₀ false x d (w d) p n ∨
     (screen = .storms ∧ touched dep i₀ j₀ .channel x (w d) p n)
 
 private theorem affected_meas (d : ℝ) (n l : ℕ) :
     MeasurableSet {p | affected dep la c kn r τ screen d p n l} :=
-  (hitLeg_meas dep screen i₀ j₀ _ _ _ _).union ((hitLeg_meas dep screen j₀ i₀ _ _ _ _).union
-    ((MeasurableSet.const _).inter (touched_meas dep i₀ j₀ .channel _ _ _)))
+  (hitLeg_meas dep la c kn screen i₀ j₀ true _ _ _ _).union
+    ((hitLeg_meas dep la c kn screen j₀ i₀ false _ _ _ _).union
+      ((MeasurableSet.const _).inter (touched_meas dep i₀ j₀ .channel _ _ _)))
 
 private theorem affected_stable {a b : H} {Q : ℕ} {p p' : U} (he : p.1 = p'.1)
     (ha : ∀ v, ¬isLinkPktCoordGe a b Q v → p.2 v = p'.2 v) (d : ℝ) (n l : ℕ) :
@@ -867,12 +912,12 @@ private theorem affected_stable {a b : H} {Q : ℕ} {p p' : U} (he : p.1 = p'.1)
       rw [ha (.chStormCells k m) (by simp [isLinkPktCoordGe])]
     unfold PathSample.channelStorm
     rw [h 0,h 1]
-  simp only [affected,hitLeg,touched,moved,hc,hs,queueWork,hw,hsw,hfw,hhost,hmedium,hchannel]
+  simp only [affected,hitLeg,hostHit,touched,moved,hc,hs,queueWork,hw,hsw,hfw,hhost,hmedium,hchannel]
 
 def slotBill (d B : ℝ) (l : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
   let x := offsetAt dep la c kn τ d l
-  let legs := legBill dep screen i₀ j₀ B x (w d) (replyLag tp d) p n +
-    legBill dep screen j₀ i₀ B x (w d) (w d) p n
+  let legs := legBill dep la c kn screen i₀ j₀ true B x d (replyLag tp d) p n +
+    legBill dep la c kn screen j₀ i₀ false B x d (w d) p n
   if screen = .storms then legs + touchCharge dep i₀ j₀ .channel B x (w d) p n else legs
 
 /-- The entire queue mask is fixed before reading packet marks. -/
@@ -946,9 +991,10 @@ theorem slotSet_rate (hr : j₀ ≠ i₀) {d : ℝ} (hd : 0 ≤ d) (B : ℝ) (pa
   have h (l) : Charge dep (slotBill dep la c kn r τ screen d B l) (leg+leg) := by
     let x := offsetAt dep la c kn τ d l
     rw [show leg + leg = _ from meanPrice_sum dep la c kn screen d B pairs]
-    have both := (legBill_rate dep la c kn screen i₀ j₀ (Ne.symm hr) B x hw
-      (ping_nonneg dep la c kn hk hd) pairs).add
-      (legBill_rate dep la c kn screen j₀ i₀ hr B x hw hw pairs)
+    have ht := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).le
+    have both := (legBill_rate dep la c kn screen i₀ j₀ (Ne.symm hr) true B x hw
+      (ping_nonneg dep la c kn hk hd) ht pairs).add
+      (legBill_rate dep la c kn screen j₀ i₀ hr false B x hw hw ht pairs)
     unfold slotBill
     by_cases hs : screen = .storms
     · simp only [ite_eq_left hs]
@@ -978,8 +1024,8 @@ theorem slotBill_ge {p : U} {d B : ℝ} {n l : ℕ}
   have hg' : baseRtt (extractHyper p.1) j₀ i₀ ≤ B := by rw [baseRtt_symm]; exact hg
   unfold slotBill
   rcases ha with h|h|⟨hs,h⟩
-  · exact extendBill _ (le_add_right (legBill_ge dep screen hg h))
-  · exact extendBill _ (le_add_left (legBill_ge dep screen hg' h))
+  · exact extendBill _ (le_add_right (legBill_ge dep la c kn screen hg h))
+  · exact extendBill _ (le_add_left (legBill_ge dep la c kn screen hg' h))
   rw [ite_eq_left hs]
   exact le_add_left (show (1 : ℝ≥0∞) ≤ touchCharge dep i₀ j₀ .channel B
     (offsetAt dep la c kn τ d l) (w d) p n from (ite_eq_left ⟨hg,h⟩).ge)
@@ -1110,13 +1156,41 @@ local notation "atIx" d:max j:max => offsetAt dep la c kn τ d j
 local notation "fwd" => linkWork (R := R) i₀ j₀
 local notation "rev" => linkWork (R := R) j₀ i₀
 
-private theorem clear_of_unhit (u v : H) {p : U} {d f f' : ℝ} {n idx : ℕ}
-    (hw : 0 ≤ w d) (hf : 0 ≤ f)
-    (hc : ¬hitLeg dep screen u v (atIx d idx) (w d) f p n)
-    (hr : ¬hitLeg dep screen v u (atIx d idx) (w d) f' p n)
+include hk in
+private theorem host_empty (u v : H) {ping : Bool} {p : U} {d f x t : ℝ} {n : ℕ}
+    (hw : 0 ≤ w d) (hc : ¬hitLeg dep la c kn screen u v ping x d f p n)
+    (ha : now p n + x < (rs p) t) (hb : (rs p) t ≤ now p n + x + w d)
+    (hpart : ping = true → (rs p) t ≤ now p n + x + (tp).tick ∨
+        now p n + x + replyDeadlineStart d < (rs p) t)
+    (hs : screen.hostsPaid = true) :
+    backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) u) t = 0 := by
+  refine le_antisymm (le_of_not_gt fun h => hc (.inr (.inr (.inr (.inl ⟨hs,
+    touched_of_busy dep u v .host p n hw ha hb h, ?_⟩))))) (backlog_nonneg _ _)
+  cases ping
+  · exact .inl rfl
+  right
+  rcases hpart rfl with hfront|hlate
+  · exact .inl (touched_of_busy dep u v .host p n
+      (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).le ha hfront h)
+  right
+  refine touched_of_busy dep u v .host p n (le_max_left 0 (w d - replyDeadlineStart d)) ?_ ?_ h
+  · rwa [← add_assoc]
+  rw [← add_assoc (now p n) x]
+  linarith only [hb,le_max_right (0 : ℝ) (w d - replyDeadlineStart d)]
+
+include hk in
+private theorem clear_of_unhit (u v : H) (ping : Bool) {p : U} {d f f' : ℝ} {n idx : ℕ}
+    (hd : 0 ≤ d) (hf : 0 ≤ f)
+    (hc : ¬hitLeg dep la c kn screen u v ping (atIx d idx) d f p n)
+    (hr : ¬hitLeg dep la c kn screen v u (!ping) (atIx d idx) d f' p n)
     (hch : screen = .storms → ¬touched dep i₀ j₀ .channel (atIx d idx) (w d) p n) :
     queuesClear dep p u v (now p n + atIx d idx)
-      (now p n + atIx d idx + w d) (now p n + atIx d idx + f) screen := by
+      (now p n + atIx d idx + w d) (now p n + atIx d idx + f)
+      (now p n + atIx d idx + (if ping then (tp).tick else w d))
+      (if ping then now p n + atIx d idx else now p n + atIx d idx + replyDeadlineStart d)
+      screen := by
+  have ht := span_ge dep la c kn hk hd
+  have hw := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).le.trans ht
   constructor
   · intro t ha hb hs
     exact le_antisymm (le_of_not_gt fun h => hc
@@ -1126,11 +1200,27 @@ private theorem clear_of_unhit (u v : H) {p : U} {d f f' : ℝ} {n idx : ℕ}
     exact le_antisymm (le_of_not_gt fun h => hc
       (.inr (.inr (.inl ⟨hs,touched_of_busy dep u v .fifo p n hf ha hb h⟩)))) (backlog_nonneg _ _)
   constructor
-  · intro t ha hb hs
-    exact ⟨le_antisymm (le_of_not_gt fun h => hc
-        (.inr (.inr (.inr (.inl ⟨hs,touched_of_busy dep u v .host p n hw ha hb h⟩))))) (backlog_nonneg _ _),
-      le_antisymm (le_of_not_gt fun h => hr
-        (.inr (.inr (.inr (.inl ⟨hs,touched_of_busy dep v u .host p n hw ha hb h⟩))))) (backlog_nonneg _ _)⟩
+  · constructor
+    · intro t ha hb hs
+      refine host_empty dep la c kn hk screen u v hw hc ha (hb.trans (add_le_add le_rfl ?_)) ?_ hs
+      · split
+        · exact ht
+        exact le_rfl
+      intro he
+      left
+      simpa only [ite_eq_left he] using hb
+    intro t ha hb hs
+    refine host_empty dep la c kn hk screen v u hw hr ?_ hb ?_ hs
+    · refine lt_of_le_of_lt ?_ ha
+      split
+      · exact le_rfl
+      apply le_add_of_nonneg_right
+      rw [replyDeadlineStart,maxClockLogRateK_eq]
+      exact mul_nonneg (Real.exp_pos _).le hd
+    intro he
+    cases ping
+    · exact .inr ha
+    cases he
   constructor
   · intro t ha hb hs
     exact le_antisymm (le_of_not_gt fun h => hc
@@ -1196,9 +1286,9 @@ theorem clear_attempt {p : U} {d cut z forward : ℝ} {n idx : ℕ}
   have hch : screen = .storms → ¬touched dep i₀ j₀ .channel (atIx d idx) (w d) p n :=
     fun hh h => hclear (.inr (.inr ⟨hh,h⟩))
   obtain ⟨s,ha,hb,hx⟩ := obstacle_of_attempt dep la c kn hk r p hf hfwd hphy
-    (clear_of_unhit dep la c kn r τ screen i₀ j₀ (idx := idx) (f' := w d) hw.le
+    (clear_of_unhit dep la c kn hk r τ screen i₀ j₀ true (idx := idx) (f' := w d) hf.nonneg
       (ping_nonneg dep la c kn hk hf.nonneg) (fun h => hclear (.inl h)) (fun h => hclear (.inr (.inl h))) hch)
-    (clear_of_unhit dep la c kn r τ screen j₀ i₀ (idx := idx) (f' := replyLag tp d) hw.le hw.le
+    (clear_of_unhit dep la c kn hk r τ screen j₀ i₀ false (idx := idx) (f' := replyLag tp d) hf.nonneg hw.le
       (fun h => hclear (.inr (.inl h))) (fun h => hclear (.inl h)) hch)
   exact ⟨s,ha,hb,hx,empty_at dep la c kn r τ screen hw.le hclear ha hb⟩
 

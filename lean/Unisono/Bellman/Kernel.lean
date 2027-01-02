@@ -3314,11 +3314,27 @@ def fifoExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
   let back := slotExposure cfg p d load rate
   sAdd (legExposure cfg p pi d bound pairs true) (sDiv (sAdd front back) (sAdd s1 s1))
 
-/-- One host per leg, covering both sending and receiving at that
-host over the same attempt. No independence from link selection is needed. -/
+/-- Earliest possible sender clock offset at the reply's physical
+deadline. The remote timer wait is nonnegative. -/
+def replyDeadlineStart (d : K) : K := sMul (sExp (sNeg maxClockLogRateK)) d
+
+/-- At the sender only the ping time and the reply deadline need an
+empty queue. Pay for the two windows separately or cover the whole
+attempt once when the extra initial backlog charge would cost more. -/
+def senderHostExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (d load rate : K) : K :=
+  let late := sMax s0 (sSub (attemptSpan p d) (replyDeadlineStart d))
+  sMin (slotExposure cfg p d load rate)
+    (sAdd (exposureAt cfg p.tick load rate) (exposureAt cfg late load rate))
+
+/-- The responding host still needs the whole attempt. The sender
+can ignore pauses between sending the ping and checking the reply. -/
+def hostPairExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (d load rate : K) : K :=
+  sDiv (sAdd (senderHostExposure cfg p d load rate) (slotExposure cfg p d load rate))
+    (sAdd s1 s1)
+
 def hostExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (d : K) : K :=
   let (load,starts) : K × K := hostPauseMoments
-  slotExposure cfg p d (sMul queueModulationRatio load) (sMul queueModulationRatio starts)
+  hostPairExposure cfg p d (sMul queueModulationRatio load) (sMul queueModulationRatio starts)
 
 /-- Work and starts of a storm queue. Its score affects the load,
 the durations and the odds of choosing the first duration. Integrate
@@ -3384,7 +3400,7 @@ survive the round-trip test. Medium moments already include it. -/
 def survivingExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
     (pairs : Nat) : K :=
   let (w,r) := routeHostMoments pi bound pairs
-  sAdd (slotExposure cfg p d w r)
+  sAdd (hostPairExposure cfg p d w r)
     (stormExposureWith cfg p pi d bound pairs (routeChannelMoments pi bound pairs))
 
 /-- Keep m attempts with no link outage. If fewer exist, at least
