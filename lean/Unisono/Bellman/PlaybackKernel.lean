@@ -310,4 +310,18 @@ action. Reuse the sender's finite search. -/
 def best (g : Nat) (gain : Nat → K) : Nat :=
   (cheapestCap g fun j => sNeg (gain j)).1
 
+/-- Include the last partial block when replaying the next review window. -/
+def reviewBlocks (cfg : AlgConfig H R K) (kn : TightKnobs K) : Nat :=
+  max 1 (ceilSlots (sDiv kn.ermRoundDur cfg.blockDur))
+
+/-- Withhold credit for eligible blocks first received beyond the analysis
+cutoff. Add their cost to both bills before clipping the saving. -/
+def shortSignal (limit gain held other : K) : K :=
+  receiptSignal limit (sAdd gain (sSub held other))
+
+/-- Price of at most one late block per original across all disjoint
+review windows. Convert the physical delivery debit to nominal seconds. -/
+def tailRate (missed rate debit : K) : K :=
+  sMul missed (sMin rate (sMul (sExp maxClockLogRateK) debit))
+
 end Unisono.Solutions.Tight.Bellman.Higher

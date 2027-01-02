@@ -3607,17 +3607,24 @@ private def firstEligible (g : Nat) (fits : Nat → Bool) : Nat := Id.run do
     if fits mid then hi := mid else lo := mid+1
   return lo
 
-/-- One histogram for all candidate deadlines. A missing packet or
-request whose last test has not expired leaves the round unresolved. -/
+private structure EligibleRow where
+  hits : Array Nat
+  late : Array Nat
+  deriving Inhabited
+
+/-- Attribute an eligible block to the tail using its first transport
+authorization, including repairs. The callback can be later than the
+cutoff even for a timely packet. Both histograms use the same requests. -/
 private def eligibleCounts (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (next n : Nat) (limit : Float) (cap : Timeline) (first : FirstReceipts)
-    (calls : Array RequestLog) : Option (Array (Array Nat)) := do
-  guard (next+n ≤ cap.starts.size)
+    (calls : Array RequestLog) (budgets : Fin R → Float) : Option (Array EligibleRow) := do
+  guard (next+n < cap.starts.size)
   let g := max 1 p.knobs.latGrid
   let level := gridPoint g p.knobs.maxLat
   let mut rows := #[]
   for r in List.finRange R do
     let mut bins := Array.replicate (g+1) 0
+    let mut late := Array.replicate (g+1) 0
     for b in [next:next+n] do
       let start := cap.starts[b]!
       let delay := physicalDelay cfg p r start
@@ -3630,9 +3637,15 @@ private def eligibleCounts (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams 
           | some atT =>
             let fits := fun j => delay t ≤ level j && requestFits cfg p r start atT (level j)
             let j := firstEligible g fits
-            if j ≤ g then bins := bins.modify j (· + 1)
-    for j in [:g] do bins := bins.set! (j+1) (bins[j]! + bins[j+1]!)
-    rows := rows.push bins
+            if j ≤ g then
+              bins := bins.modify j (· + 1)
+              let stamp := cap.time ((b+1)*cfg.capBlock-1)
+              if supplyDeadline cfg.rate cfg.capBlock stamp (budgets r) < t then
+                late := late.modify j (· + 1)
+    for j in [:g] do
+      bins := bins.set! (j+1) (bins[j]! + bins[j+1]!)
+      late := late.set! (j+1) (late[j]! + late[j+1]!)
+    rows := rows.push ⟨bins,late⟩
   return rows
 
 /-- Reuse the current forecast and the actual cost of the proposed
@@ -3649,9 +3662,10 @@ command. Reprice service only, holding the requests and subsequent
 motion price fixed. A separate fork measures actual playback. -/
 private def higherTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (old st : AlgState (Fin H) R Float) (limit : Float) (cap : Timeline)
-    (first : FirstReceipts) (calls : Array RequestLog) : Except String String := do
+    (first : FirstReceipts) (calls : Array RequestLog) (budgets : Fin R → Float) :
+    Except String String := do
   let g := max 1 p.knobs.latGrid
-  let n := max 1 (ceilSlots (p.knobs.ermRoundDur / cfg.blockDur))
+  let n := Higher.reviewBlocks cfg p.knobs
   let indices := List.range (g+1)
   let active := indices.filter (Higher.eligible p st.levels)
   if active.isEmpty then return " higherCount=0"
@@ -3661,10 +3675,10 @@ private def higherTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Flo
   let pred := fun j => issued.total - (forecast j).total
   let chosen := Higher.best g pred
   let info := s!" higherCount={active.length} higherPick={chosen} higherPred={pred chosen}"
-  let some hits := eligibleCounts cfg p st.capCount n limit cap first calls |
+  let some hits := eligibleCounts cfg p st.capCount n limit cap first calls budgets |
     return info ++ " higherNet=unresolved"
   let cost := fun r : Fin R => fun j =>
-    receiptPrice cfg p st.lastTarget j * (n-hits[r.val]![j]!).toFloat/n.toFloat
+    receiptPrice cfg p st.lastTarget j * (n-hits[r.val]!.hits[j]!).toFloat/n.toFloat
   let book := fun j => Higher.bill cfg p old.levels (Higher.levels p st.levels j) st.lastTarget cost
   let base := book 0
   let gain := fun j => base.total - (book j).total
@@ -3680,7 +3694,27 @@ private def higherTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Flo
       net.isFinite && (pred chosen).isFinite && 0 ≤ net && 0 ≤ margin && 0 ≤ regret &&
       (regret - (correction - margin)).abs ≤ tol do
     throw "Higher deadline comparison lost the forecast margin"
-  return info ++ s!" higherBest={best} higherNet={net} higherRealizedPick={gain chosen}" ++
+  -- Compare both rankings with the same realized eligibility and bill.
+  -- The bound pays for the late blocks once, even when the winner changes.
+  let m := forecastMissPrice cfg p
+  let tail := levelMean fun r : Fin R => m * hits[r.val]!.late[g]!.toFloat / n.toFloat
+  let extra := fun j => levelMean fun r : Fin R =>
+    let bin := timerBin p r (Higher.levels p st.levels j)
+    receiptPrice cfg p st.lastTarget bin * hits[r.val]!.late[bin]!.toFloat / n.toFloat
+  let held := extra 0
+  let short := fun j => Higher.shortSignal m (gain j) held (extra j)
+  let signal := fun j => receiptSignal m (gain j)
+  let reduced := Higher.best g short
+  let tailRegret := signal best - signal reduced
+  let diff := fun j => signal j - short j
+  unless tail.isFinite && 0 ≤ tail && tail ≤ m + tol &&
+      indices.all (fun j => -held-tol ≤ diff j && diff j ≤ tail-held+tol &&
+        short j ≤ short reduced && signal j ≤ signal best) &&
+      -tol ≤ tailRegret && tailRegret ≤ tail + tol do
+    throw "Late receipts exceeded the shared price of one round of blocks"
+  let part := s!" tailEligible={hits.foldl (fun n a => n+a.late[g]!) 0} tailCap={tail}" ++
+    s!" shortBest={reduced} shortNet={short reduced} tailRegret={tailRegret}"
+  return info ++ part ++ s!" higherBest={best} higherNet={net} higherRealizedPick={gain chosen}" ++
     s!" higherMargin={margin} higherCorrection={correction} higherRegret={regret}" ++
     s!" higherGrossBest={free} higherGross={gross free} higherMove={(book free).motion - base.motion}" ++
     s!" higherAtGross={gain free} higherGrossMs={1000 * level free}" ++
@@ -3704,7 +3738,7 @@ private def timerReceiptGain (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
     (old st : AlgState (Fin H) R Float) (limit : Float) (cap : Timeline)
     (first : FirstReceipts) (calls : Array RequestLog) : Option (Float × Option CallbackPrice) := do
   let next := st.capCount
-  let n := max 1 (ceilSlots (p.knobs.ermRoundDur / cfg.blockDur))
+  let n := Higher.reviewBlocks cfg p.knobs
   let prop := timerProposal cfg p old st
   let level := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat
   let receipt := fun (r : Fin R) b => first[((cfg.host r).val,b)]?
@@ -3794,7 +3828,7 @@ private def scoreTimerDelivery (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
     s!" deliveryShift={shift} deliveryRegret={regret} missedSwitch={missed}"
   -- Compare one entire review interval. Do not shorten a difficult
   -- window, fill its missing tail, or count an unresolved test as late.
-  let n := max 1 (ceilSlots (p.knobs.ermRoundDur / cfg.blockDur))
+  let n := Higher.reviewBlocks cfg p.knobs
   let pending := detail ++ s!" receiptBlocks={n} receiptGain=unresolved"
   let some (gain,adjusted) := timerReceiptGain cfg p old st limit cap first calls | return pending
   let review := bufferReview cfg p old st prop
@@ -5583,7 +5617,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
             checks := checks.push (decisions.size,
               fun first calls => do
                 let pair ← scoreTimerDelivery cfg params states[h] st limit world.cap.line first calls
-                let higher ← higherTrace cfg params states[h] st limit world.cap.line first calls
+                let higher ← higherTrace cfg params states[h] st limit world.cap.line first calls budgets
                 pure (pair ++ higher))
           decisions := decisions.push (levelTrace cfg params t states[h] st ++
             s!" latestBlock={latest} kept={kept} targetErrorMs={1000 * (st.lastTarget - target)}")
@@ -8224,6 +8258,23 @@ private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams
       Higher.best 2 (fun j => if j == 1 then (1 : Float) else 0) == 1 &&
       Higher.best 2 (fun _ => (0 : Float)) == 0)
     "higher deadlines share one price, reject a tie, and search inclusive service boundaries"
+  check (Higher.shortSignal (5 : Float) 7 1 4 == 4 && Higher.shortSignal (5 : Float) (-7) 4 1 == -4 &&
+      Higher.shortSignal (5 : Float) 7 1 1 == 5 && Higher.shortSignal (5 : Float) 4 0 0 == 4 &&
+      Higher.tailRate (2 : Float) 6 10 == 12 && Higher.tailRate (2 : Float) 6 0 == 0)
+    "withhold credit before clipping and charge the delivery tail only once"
+  let cap : Timeline := ⟨cfg.capBlock, floats [0,cfg.blockDur]⟩
+  let budget := cfg.blockDur
+  let cutoff := supplyDeadline cfg.rate cfg.capBlock (cap.time (cfg.capBlock-1)) budget
+  let receipt := cutoff + cfg.blockDur
+  let calls : Array RequestLog := Array.replicate 2 #[(receipt,[(0,cfg.capBlock)])]
+  let first : FirstReceipts := (List.finRange 2).foldl
+    (fun m r => m.insert ((cfg.host r).val,0) cutoff) {}
+  let histogram := fun d => eligibleCounts cfg short 0 1 receipt cap first calls (fun _ => d)
+  let matchesTail := fun d k => (histogram d).any fun rows =>
+    rows.size == 2 && rows.all fun row => row.hits[top]! == 1 && row.late[top]! == k
+  check (matchesTail budget 0 && matchesTail (budget / 2) 1 &&
+      (eligibleCounts cfg short 0 1 receipt cap first (Array.replicate 2 #[]) (fun _ => budget)).isNone)
+    "a receipt at the cutoff counts as timely even when the eligible callback comes later"
   let halfBin := gridPoint (max 1 kn.latGrid) kn.maxLat 1 / 2
   check (0 < halfBin && 0 < charged && timerRounding cfg short ready rolled rolled.levels == 0 &&
       timerRounding cfg short ready distinct replacement == charged &&
@@ -14096,6 +14147,12 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
   IO.println (s!"{label} transit debit frames/s {fmtF price 6} weighted {fmtF (missed * price) 6} " ++
     s!"prefix less debit {fmtF (max 0 (slow-price)) 6} " ++
     "(Float bound on original delivery, receiver service still open)")
+  let tail := Higher.tailRate missed cfg.rate price
+  unless tail.isFinite && 0 ≤ tail && tail ≤ missed * cfg.rate &&
+      agrees tail (missed * cfg.rate * min 1 (price / slow)) do
+    throw (IO.userError "Invalid timer delivery price")
+  IO.println (s!"{label} timer receipt tail /s {fmtF tail 6} per unit exposure " ++
+    s!"from {fmtF (missed * cfg.rate) 6}, before other eligibility and continuation costs")
   let (sync,_,_) := timingCharges cfg params weights pi pairs
   let rises := switchRate cfg params 0
   let fixed := serviceFixedCost cfg params weights pairs

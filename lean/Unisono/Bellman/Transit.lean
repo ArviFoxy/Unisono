@@ -278,6 +278,15 @@ def debit (pairs : ℕ) :=
 variable (hR : 0 < R)
 include hR
 
+omit hcut hc [TimingSupport pop] in
+theorem debit_ne_top (pairs : ℕ) : debit dep τs cuts pairs ≠ ⊤ := by
+  have hr : (R : ℝ≥0∞)⁻¹ ≠ ⊤ := ENNReal.inv_ne_top.mpr (Nat.cast_ne_zero.mpr hR.ne')
+  exact ENNReal.add_ne_top.mpr
+    ⟨ENNReal.mul_ne_top hr (ENNReal.sum_ne_top.mpr fun _ _ => ENNReal.ofReal_ne_top),
+      ENNReal.add_ne_top.mpr
+        ⟨ENNReal.mul_ne_top hr (ENNReal.sum_ne_top.mpr fun _ _ => ENNReal.ofReal_ne_top),
+          ENNReal.mul_ne_top (share_finite dep τs cuts hR pairs) ENNReal.ofReal_ne_top⟩⟩
+
 /-- The same full-prior debit covers both failed original deadlines
 and the spent fraction of each on-time remote block. -/
 theorem wireDebit_le (pairs : ℕ) :

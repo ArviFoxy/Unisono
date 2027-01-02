@@ -60,7 +60,7 @@ private theorem selected_sum (z : Ω → ℕ → ℝ) {x : Ω → ℕ} (hx : ∀
   simp only [Set.indicator,Set.mem_ofPred_eq]
   rw [sum_ite_eq,ite_eq_left (mem_range.mpr (Nat.lt_succ_of_le (hx p)))]
 
-private theorem selected_integrable {z : Ω → ℕ → ℝ}
+theorem selected_integrable {z : Ω → ℕ → ℝ}
     (hz : ∀ j, Integrable (fun p => z p j) μ)
     {x : Ω → ℕ} (hm : Measurable x) (hx : ∀ p, x p ≤ g) :
     Integrable (fun p => z p (x p)) μ := by
@@ -102,7 +102,7 @@ variable {Ω H : Type} [MeasurableSpace Ω] {R : ℕ} [pop : WorldPrior ℝ]
   (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 
 omit pop in
-private theorem measurable_levels {l : Ω → List (Fin R × ℝ)} (hl : Measurable l) (j : ℕ) :
+theorem measurable_levels {l : Ω → List (Fin R × ℝ)} (hl : Measurable l) (j : ℕ) :
     Measurable fun w => Higher.levels p (l w) j := by
   let g := max 1 p.knobs.latGrid
   let t := gridPoint g p.knobs.maxLat j
@@ -202,7 +202,7 @@ def signal (p : U) (j : ℕ) : ℝ :=
 local notation "Y" => signal dep la c hk b n
 local notation "f" => forecast dep la c hk b
 
-private theorem world_le : (F) ≤ inferInstanceAs (MeasurableSpace (U)) :=
+theorem world_le : (F) ≤ inferInstanceAs (MeasurableSpace (U)) :=
   (memory_le dep la c hk b).trans (history_le dep la c hk b)
 
 private theorem measurable_saving {u : MeasurableSpace (U)} (hu : (F) ≤ u)
@@ -226,19 +226,21 @@ theorem forecast_observable (j : ℕ) : Measurable[(F)] fun p => (f) p j := by
   exact measurable_saving dep la c hk b le_rfl (fun r k =>
     measurable_const.mul ((measurable_timerEntry (cfg) (tp) r k).1.comp hs)) j
 
-theorem signal_measurable (j : ℕ) : Measurable fun p => (Y) p j := by
+theorem replay_measurable (j : ℕ) : Measurable fun p => replay dep la c hk b n p j := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
   have hs := (show Measurable[(F)] (kept) from comap_measurable _).mono
     (world_le dep la c hk b) le_rfl
-  have hr : Measurable fun p => replay dep la c hk b n p j := by
-    unfold replay
-    refine measurable_saving dep la c hk b (world_le dep la c hk b) (fun r k => ?_) j
-    refine (measurable_scan (measurable_const.mul
-      ((measurable_timerEntry (cfg) (tp) r k).2.comp hs)) ?_ n).div_const _
-    intro i
-    simpa only [closed,ite_eq_right_iff,Bool.false_eq_true,imp_false,Set.compl_ofPred] using
-      (available_measurable dep la c hk b r k i).compl
+  unfold replay
+  refine measurable_saving dep la c hk b (world_le dep la c hk b) (fun r k => ?_) j
+  refine (measurable_scan (measurable_const.mul
+    ((measurable_timerEntry (cfg) (tp) r k).2.comp hs)) ?_ n).div_const _
+  intro i
+  simpa only [closed,ite_eq_right_iff,Bool.false_eq_true,imp_false,Set.compl_ofPred] using
+    (available_measurable dep la c hk b r k i).compl
+
+theorem signal_measurable (j : ℕ) : Measurable fun p => (Y) p j := by
+  have hr := replay_measurable dep la c hk b n j
   exact Measurable.ite (measurable_active dep la c hk b)
     (measurable_const.max (measurable_const.min hr)) measurable_const
 
@@ -250,7 +252,7 @@ theorem signal_bound (p : U) (j : ℕ) :
   · exact abs_le.mpr ⟨le_max_left ..,max_le ((neg_nonpos.mpr hm).trans hm) (min_le_left ..)⟩
   exact (abs_zero).le
 
-private theorem signal_integrable (j : ℕ) : Integrable (fun p => (Y) p j) unifiedMeasure := by
+theorem signal_integrable (j : ℕ) : Integrable (fun p => (Y) p j) unifiedMeasure := by
   refine (integrable_const (M)).mono' (signal_measurable dep la c hk b n j).aestronglyMeasurable
     (Eventually.of_forall fun p => ?_)
   rw [Real.norm_eq_abs]
@@ -267,6 +269,36 @@ local notation "Q" => posterior dep la c hk b n
 local notation "choose" => Higher.best (G)
 
 def allowed (x : U → ℕ) := Measurable[(F)] x ∧ ∀ p, x p ≤ (G)
+
+/-- Maximize the conditional mean, with the same retained state for
+every deadline, for either the full signal or a restricted receipt window. -/
+def fromSignal (z : U → ℕ → ℝ) (p : U) :=
+  (choose) fun j => unifiedMeasure[fun a => z a j | (F)] p
+
+theorem fromSignal_allowed (z : U → ℕ → ℝ) :
+    allowed dep la c hk b (fromSignal dep la c hk b z) :=
+  ⟨measurable_best _ (z := fun p j => unifiedMeasure[fun a => z a j | (F)] p)
+    (fun _ => stronglyMeasurable_condExp.measurable),
+    fun p => (best_spec _ (fun j => unifiedMeasure[fun a => z a j | (F)] p)).1⟩
+
+theorem fromSignal_best {z : U → ℕ → ℝ}
+    (hz : ∀ j, Integrable (fun p => z p j) unifiedMeasure)
+    {x : U → ℕ} (hx : allowed dep la c hk b x) :
+    (∫ p, z p (x p) ∂unifiedMeasure) ≤
+      ∫ p, z p (fromSignal dep la c hk b z p) ∂unifiedMeasure := by
+  let q := fun p j => unifiedMeasure[fun a => z a j | (F)] p
+  have hu := world_le dep la c hk b
+  have he {y : U → ℕ} (hy : allowed dep la c hk b y) :
+      (∫ p, q p (y p) ∂unifiedMeasure) = ∫ p, z p (y p) ∂unifiedMeasure :=
+    selected_projection (G) hu (z := z) hz hy.1 hy.2
+  have hi {y : U → ℕ} (hy : allowed dep la c hk b y) :
+      Integrable (fun p => q p (y p)) unifiedMeasure :=
+    selected_integrable (G) (z := q) (fun _ => integrable_condExp)
+      (hy.1.mono hu le_rfl) hy.2
+  have ho := fromSignal_allowed dep la c hk b z
+  rw [← he hx, ← he ho]
+  exact integral_mono (hi hx) (hi ho) fun p => (best_spec _ (q p)).2 _ (hx.2 p)
+
 def predicted (p : U) := (choose) ((f) p)
 def optimal (p : U) := (choose) ((Q) p)
 def hindsight (p : U) := (choose) ((Y) p)
@@ -279,8 +311,7 @@ theorem predicted_allowed : allowed dep la c hk b (i₀) :=
   ⟨measurable_best _ (forecast_observable dep la c hk b),fun p => (best_spec _ ((f) p)).1⟩
 
 theorem optimal_allowed : allowed dep la c hk b (i₁) :=
-  ⟨measurable_best _ (fun _ => stronglyMeasurable_condExp.measurable),
-    fun p => (best_spec _ ((Q) p)).1⟩
+  fromSignal_allowed dep la c hk b (Y)
 
 private theorem conditional {x : U → ℕ} (hx : allowed dep la c hk b x) :
     (∫ p, (Q) p (x p) ∂unifiedMeasure) = ∫ p, (Y) p (x p) ∂unifiedMeasure :=
@@ -299,12 +330,8 @@ def valueAt (x : U → ℕ) := ∫ p, (Y) p (x p) ∂unifiedMeasure
 local notation "valOf" => valueAt dep la c hk b n
 
 theorem best_allowed {x : U → ℕ} (hx : allowed dep la c hk b x) :
-    (valOf) x ≤ (valOf) (i₁) := by
-  unfold valueAt
-  have ho := optimal_allowed dep la c hk b n
-  rw [← conditional dep la c hk b n hx,← conditional dep la c hk b n ho]
-  exact integral_mono (integrable_posterior dep la c hk b n hx)
-    (integrable_posterior dep la c hk b n ho) fun p => (best_spec _ ((Q) p)).2 _ (hx.2 p)
+    (valOf) x ≤ (valOf) (i₁) :=
+  fromSignal_best dep la c hk b (z := (Y)) (signal_integrable dep la c hk b n) hx
 
 private theorem keep_nonneg (p : U) : 0 ≤ (Y) p 0 := by
   rw [signal]

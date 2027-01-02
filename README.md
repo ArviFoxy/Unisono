@@ -1858,6 +1858,12 @@ actual mean delay, so two identical fractional delays have zero spread.
   of eligible requests observed on the original run. `higherRegret`
   is the extra saving over the forecast choice. A pending test at
   the largest deadline leaves the round unresolved.
+* `shortBest` and `shortNet` repeat the replay after withholding credit
+  for blocks first received beyond `--transit-us`. A timely repair
+  counts. `tailEligible` counts those later blocks still usable at the
+  largest deadline. `tailCap` prices each once. `tailRegret` is the
+  saving lost by using `shortBest` under the full clipped replay score.
+  Both rankings use hindsight. Changing this cutoff leaves playback alone.
 * `higherGrossBest` and `higherGross` ignore the change in motion
   cost. Subtracting `higherMove` gives `higherAtGross`, the saving
   at that same deadline after pricing the transition and retained delay.
@@ -1874,6 +1880,13 @@ These comparisons hold delivery and callback evidence fixed. To measure
 all five playback costs, use `--price-higher N J` to replay grid index
 `J` at epoch `N`. The fork keeps the issued command if the deadline
 is too low. A deadline chosen after seeing the round uses hindsight.
+
+The [late receipt bound](docs/theorems.md#how-much-do-late-receipts-change-a-deadline)
+compares two decisions made from the same sender memory. One optimizes
+the expected replay score with all receipts, the other with only early
+receipts. The `timer receipt tail` line bounds this part of the decision
+error per unit of exposure. Predicting the early receipts and accounting
+for the effects on subsequent playback remain open.
 
 Use `--price-rise N` to test a small increase to a held schedule, or
 `--price-admission B R` to reverse the admission decision for

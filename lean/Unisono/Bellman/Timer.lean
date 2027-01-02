@@ -216,6 +216,31 @@ theorem active_rolled {b : ℕ} {p : UnifiedSpace H R} (ha : active dep la c hk 
     rolled dep la c hk b p :=
   ⟨_, (cut_mem dep la c hk b p).1, ha, cap_rise (cut_committed dep la c hk ha)⟩
 
+/-- The next round cannot close until the sender has captured at
+least another n blocks. This includes rounds that held the schedule. -/
+theorem rolled_separated {n b d : ℕ} {p : UnifiedSpace H R}
+    (hn : ((n-1 : ℕ) : ℝ) * (cfg).blockDur < kn.ermRoundDur)
+    (hb : rolled dep la c hk b p) (hd : rolled dep la c hk d p) (hlt : b < d) :
+    b + n ≤ d := by
+  obtain ⟨i,hi,hi',hri⟩ := hb
+  obtain ⟨j,hj,hj',hrj⟩ := hd
+  have hij := hi'.trans_le (((handover_strict dep la c hk p).monotone
+    (show b+1 ≤ d from hlt)).trans hj.le)
+  rcases epoch dep la c (kn := kn) p i with ⟨he,_⟩ | ⟨_,_,he,_⟩
+  · exact (hri.ne he.symm).elim
+  rcases epoch dep la c (kn := kn) p j with ⟨he',_⟩ | ⟨_,_,_,ht,_⟩
+  · exact (hrj.ne he'.symm).elim
+  have hcap : ((sender) p ((Handover) p b + 1)).capCount = b+1 :=
+    (freshAudioLogInv_run dep la c kn p la _).1.trans (handover_facts dep la c hk p b).2.1
+  have lo := hcap.ge.trans ((capture_mono dep la c (kn := kn) p hi).trans
+    (he.ge.trans (epoch_mono dep la c (kn := kn) p hij)))
+  have hi := (capture_mono dep la c (kn := kn) p hj'.le).trans
+    (capture_at dep la c hk p (d+1)).le
+  by_contra h
+  have hs : ((sender) p j).capCount - ((sender) p j).epochCap ≤ n-1 :=
+    (tsub_le_tsub hi lo).trans (by omega)
+  exact hn.not_ge (ht.trans (mul_le_mul_of_nonneg_right (Nat.cast_le.mpr hs) (block_nonneg dep)))
+
 private theorem elapsed_step (b : ℕ) (p : UnifiedSpace H R) :
     let f := fun j => elapsed dep ((sender) p ((Handover) p j))
     (if rolled dep la c hk b p then kn.ermRoundDur else 0) ≤ f (b+1) - f b := by

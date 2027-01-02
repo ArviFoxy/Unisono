@@ -3473,6 +3473,75 @@ to the full prior and all admissible competitors. These ceilings are
 coarse. The continuation term still involves optimal policy prices.
 Neither this result nor the replay proves a small optimality gap.
 
+##### How much do late receipts change a deadline?
+
+[ReceiptTail](../lean/Unisono/Bellman/ReceiptTail.lean) separates the
+part of a deadline decision that depends on packets arriving after a
+chosen transit budget τᵣ. The cutoff is the last capture timestamp plus
+the fastest possible block interval plus τᵣ. A first receipt at the
+cutoff is timely. A repair can be that first receipt. A later request
+can still use a timely packet. The cutoff is an analysis parameter.
+
+For candidate j let Aⱼ be its credit for blocks first received after
+the cutoff and usable at that deadline. The shortened score Z restores
+that cost to both the issued and candidate bills **before** clipping.
+Write gⱼ for the original signed difference of the two bills.
+
+```text
+Yⱼ = clip(gⱼ,              −M, M)
+Zⱼ = clip(gⱼ + A₀ − Aⱼ,    −M, M)
+−A₀ ≤ Yⱼ − Zⱼ ≤ D − A₀
+```
+
+D is the miss price M times the fraction of speaker-blocks received
+late but usable at the largest deadline. Every Aⱼ lies between zero
+and D. Subtracting the inequalities for two candidates cancels the
+common A₀. Even if the winner changes, the loss on the original score
+is at most D (`replay_regret`). No factor for the number of deadlines
+is needed.
+
+For the **causal** comparison, take conditional means of Y and Z given
+the same retained sender memory before maximizing. Call the two
+maximizers j and k. Let i be the sender's forecast choice. Expectation
+is over the full joint prior. C is the expected value of D after
+replacing late usable blocks with all originals missing the cutoff,
+including original losses. That replacement can only increase D.
+
+```text
+0 ≤ E[Yⱼ − Yₖ] ≤ C
+0 ≤ E[Yⱼ − Yᵢ] ≤ E[Zₖ − Zᵢ] + C
+```
+
+`regret_bounds` and `estimation_le` prove these statements. The
+conditional means are benchmarks. The first line bounds the effect
+of changing the prediction target. The second leaves the error in
+predicting the shortened score explicit. The simulator can check the
+pathwise comparison but cannot compute those conditional means.
+
+For n blocks in the review window, the first n − 1 block durations
+must total less than the round duration. `review_size` proves this for
+the evaluator's ceiling rule. `rolled_separated` uses the actual
+capture counter to prove these windows are disjoint even when the
+sender chooses when to update. Over B handovers give each decision
+exposure e = α n / (B + n + captureBuffer). The extra blocks cover
+the last review and the capture buffer. `regret_rate_le` bounds the
+limit superior of the sum of the first line times e by
+
+```text
+α × c.missed × min(rate, exp(maxClockLogRate) × Transit.debit)
+```
+
+The exponential converts the physical delivery rate to nominal time.
+This uses the fresh audio bandwidth check, a positive speaker count,
+a capture buffer larger than one block and valid transit cutoffs.
+It assumes no measured delivery rate or independence of successive
+packets. `between_le` and `excess_le_receipts` substitute the same
+allowance and shortened causal value into the five-cost comparison.
+The remaining terms include the original paired continuation, changes
+in requests and actions outside the deadline search. The [eight
+profile bounds](#which-probes-cover-playback) are unchanged and still
+fail to exclude silence.
+
 ##### A single decision before the long HiFi gap
 
 Run the following commands from the repository root after building
@@ -3514,6 +3583,47 @@ the 137.75 saving in misses. At 2,000 ms
 all 103,476 missed slots were attributed to timing, with zero attributed
 to undelivered audio. Misses include skipped frames. The longest silence
 is a diagnostic.
+
+To check which receipts changed the ranking on this draw, rerun
+the original command with each `--transit-us` value below. The cutoff
+has no effect on the actual controller. The playback, output gaps,
+original forecasts and full replay rankings agreed across the six runs.
+
+```sh
+for us in 15000 160000 500000 900000 1500000 2000000
+do
+    "$eval_bin" "$@" --windows --trace-levels --transit-us "$us"
+done
+```
+
+| Transit budget (ms) | Long-run ceiling per unit of α | Late usable speaker-blocks | D | Short choice | Lost full replay score |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 15 | 12,916.94 | 1,111 | 13,332 | keep | 835.21 |
+| 160 | 2,960.77 | 991 | 11,892 | keep | 835.21 |
+| 500 | 1,992.57 | 666 | 7,992 | keep | 835.21 |
+| 900 | 1,776.75 | 311 | 3,732 | index 68 | 586.40 |
+| 1,500 | 1,667.12 | 45 | 540 | index 72 | 0 |
+| 2,000 | 1,625.40 | 0 | 0 | index 72 | 0 |
+
+The second column evaluates the symbolic ceiling in Float. The last
+four columns describe only the review at 40.029439 s, with 2,000
+blocks per speaker. D and the replay loss are per speaker-second of
+that round. D can exceed a long-run expected ceiling on one draw.
+The ceiling still charges lost originals even when no late packet
+can influence the choice. Increasing the cutoff leaves a larger part
+of the delivery process for the estimator to predict. The replay does not
+measure how much warning the sender had before the gap.
+
+Repeat with HiFi seeds 0 through 7 and budgets of 15, 900 and 1,500 ms.
+At each budget 32 reviews had complete follow-up and eight were
+unresolved. With all receipts, two of the 32 favored a higher deadline.
+The 15 ms replay also favored two increases, both on different reviews.
+It missed the two beneficial increases on seeds 0 and 7 and proposed
+increases on seeds 3 and 5 that lost 0.75 and 0.61 units per
+speaker-second of replay score. The 900 ms choice differed only at
+40.029439 s on seed 0. At 1,500 ms all 32 choices agreed. The draws
+share the same prior and hardware. These counts describe hindsight
+and do not justify a fixed estimator cutoff.
 
 Across seeds 0 through 7 on all eight profiles there were 320 reviews,
 five with no higher common deadline and 63 with incomplete follow-up.
