@@ -1756,32 +1756,73 @@ deadlines. Raising the delay requires building a larger buffer.
 The sender compares the predicted gain with the estimated cost
 of that transition. It limits how fast the buffer can drain.
 
-After a gradual reduction, a speaker's delay can lie between two
-deadlines in its delivery table. Before increasing such a delay, the
-sender also prices keeping the **actual delay**. It uses both neighboring
-delivery estimates and prices timing and movement at the unrounded
-delays for the whole group. It chooses the smaller worst-case regret
-over this forecast interval. A tie keeps the old schedule. Either way the new reports
-enter the next estimate.
+A speaker can be behind its announced schedule while it is still
+building the buffer. The research receiver reports the announced
+delay, estimated lag of the next due position and last playback pace
+in the newest feedback round. A gap increases the lag without necessarily
+making the audio available. These three extra numbers are part of the
+Lean algorithm. The current Rust wire format is unchanged.
 
-In `--trace-levels`, `reviewLow` and `reviewHigh` give the forecast
-savings from that increase in weighted cost per second across the
-group. `reviewAccepted=false` leaves the switch frame unchanged.
-The [fractional delay bound](docs/theorems.md#holding-a-delay-between-two-grid-points)
-separates the uncertainty within a bin from the error in forecasting
-what the speakers will actually play. A proposed increase lands on
-the delivery grid for at least one speaker. With two speakers, at
-most three of the four deadlines in this comparison can lie between
-grid points. This limits the forecast regret to three quarters of
-the nominal miss price per speaker. The actual price may lie outside
-the forecast interval.
+The sender checks the proposal when a delay would rise from between
+two delivery grid points. It estimates what the move would cost from
+the reported playhead and pace, then subtracts what the same move
+would cost from steady playback at the announced delay. Only that
+difference adjusts the original forecast. The correction vanishes
+when the starting states agree. A report must match the old delay
+for every moving speaker in the round just closing. Otherwise the
+sender uses the original forecast.
+
+The motion calculation prices changes in pace and any remaining
+delay change in missed samples. A receiver can move toward a new
+delay for several rounds. Charging the full cost of reaching each
+target in one round made playback worse on six of 64 replays and
+improved none. The sender uses the calculation only to correct
+the starting state.
+
+During a review, the neighboring delivery estimates give an interval
+of forecast savings for the whole group. The sender chooses
+the smaller worst-case regret. A tie keeps the old schedule. Either
+way the reports enter the next estimate.
+
+In `--trace-levels`, `reviewLow` and `reviewHigh` give those savings
+in weighted cost per second across the group. `reviewAccepted=false`
+leaves the switch frame unchanged. `stockGainCost` is the difference
+between moving and holding from the reported position. `referenceFee`
+uses steady playback. Their difference, `feeCorrection`, is added to
+`announcedMotion` to give `totalMotion`. The offline
+`currentFee` recomputes it using the true timelines and the receiver's
+memory at the review. `feeError` is the absolute difference. `errorCap`
+uses both the measured state discrepancy and the size of the move.
+`moveCap` uses the move alone. `currentChoice` changes only this price
+in the original comparison. `reversalCost` reports the extra regret
+beyond half the forecast interval. `reversalCap` uses the part of
+`errorCap` that exceeds the distance to a change of decision.
+
+The [review bound](docs/theorems.md#acquiring-the-proposed-delay)
+separates delivery uncertainty, receiver report error and the remaining
+forecast error. At every review at least one proposed delay lands on
+the grid. With two speakers at most three of the four deadlines can
+lie between grid points. This limits the cost of ambiguity within
+the forecast to three quarters of the nominal miss price per speaker.
+Only a reversal between `stockAccepted` and `currentChoice` can add to
+that allowance. A price correction can change the cost of an action
+even when it leaves the decision alone. In the [64 replays](docs/theorems.md#what-does-receiver-feedback-change)
+the correction left playback unchanged. Repricing with the true
+receiver state would have reversed three of 16 reviews.
+
+A destination between grid points can only be a small downward step.
+Using this fact bounds the combined uncertainty and report error
+more closely than adding their separate worst cases. On the example
+hardware the uniform allowance falls from 1.15 to about 0.95 times
+the nominal miss price per unit of exposure. The gap between the
+forecast and actual playback remains open. This allowance alone
+cannot certify savings over silence.
 
 The [receiver calculation](docs/theorems.md#overlap-between-delivery-and-refill)
 counts each silent output once even when the audio is late and the
-timing guard rejects the slot during a refill. Extending the sender's
-review to every increase and crediting predicted overlap made four
-of 64 replay scores worse and improved none. The sender retains the
-rule above.
+timing guard rejects the slot during a refill. The earlier experiment
+that credited predicted overlap made four of 64 replay scores worse
+and improved none. That credit remains disabled.
 
 With `--windows --trace-levels`, the next packet tests one part of
 that prediction. `deliveryShift` tells you how much the benefit of

@@ -365,3 +365,56 @@ def tailRate (missed rate debit : K) : K :=
   sMul missed (sMin rate (sMul (sExp maxClockLogRateK) debit))
 
 end Unisono.Solutions.Tight.Bellman.Higher
+
+namespace Unisono.Solutions.Tight.Bellman.Timer.Revision
+open Unisono.Spec.UnifiedWorldKernel Unisono.Spec.TraceObjectives
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+variable {H : Type} {R : Nat} {K : Type} [WorldScalar K]
+
+/-- Offline comparison at the sender's decision time. Use the receiver's
+current memory and the physical clock at its next block. The due position
+is a lower limit on progress, with no assumption that its data have arrived. -/
+def currentStock (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (capture out : Nat → K) (st : AlgState H R K) : K × K :=
+  (assocGet st.lastPlayed r none).elim (s0,s0) fun (_,x,v,_) =>
+    let due := sAdd x (sSub s1 p.knobs.speedBound)
+    let k := assocGet st.outCount r 0 * cfg.outBlock r
+    (sSub (out k) (captured capture due),v)
+
+def reportedStock (p : DerivedParams K) (recent : List (Fin R × AlgSpeakerStats K))
+    (r : Fin R) : K × K :=
+  (assocGet recent r (AlgSpeakerStats.empty p.knobs.latGrid)).stock.elim
+    (s0,s0) Prod.snd
+
+/-- Extra cost of aiming for y instead of x from one state. -/
+def marginal (cfg : AlgConfig H R K) (p : DerivedParams K) (x y : K) (state : K × K) : K :=
+  sSub (stockValue cfg p state.1 state.2 y) (stockValue cfg p state.1 state.2 x)
+
+/-- Two bounds for the error in the marginal price. One uses the actual
+differences in lag and pace. The other uses just the size of the move. -/
+def marginalError (cfg : AlgConfig H R K) (p : DerivedParams K) (x y : K)
+    (report actual : K × K) : K :=
+  let T := p.knobs.ermRoundDur
+  let price := sDiv (forecastMissPrice cfg p) T
+  let dv := AlgScalar.abs (sSub report.2 actual.2)
+  let dl := AlgScalar.abs (sSub report.1 actual.1)
+  let jump := sMul price (sAdd dl (sMul (sDiv T (sQ 4 1)) dv))
+  let span := sAdd (sAdd p.knobs.speedBound p.knobs.speedBound)
+    (sAdd (AlgScalar.abs report.2) (AlgScalar.abs actual.2))
+  let rough := sMul (sDiv (sAdd p.weights.roughness p.weights.roughness) (sMul T T))
+    (sMul span dv)
+  let one := sMin (sMul price (AlgScalar.abs (sSub y x))) (sAdd jump rough)
+  sAdd one one
+
+/-- Joint limit in units of the nominal miss rate. A grid destination
+has at most one uncertain endpoint. A fractional destination can have
+two, but moves by at most one descent step. Every review has at least
+one grid destination. -/
+def combinedFactor (R : Nat) (T horizon step : K) : K :=
+  let grid := sAdd (sQ 1 2) (sDiv (sAdd horizon horizon) T)
+  let drop := sMin horizon step
+  let other := sMax grid (sAdd s1 (sDiv (sAdd drop drop) T))
+  let n := AlgScalar.ofNat (max 1 R)
+  sDiv (sAdd grid (sMul (sSub n s1) other)) n
+
+end Unisono.Solutions.Tight.Bellman.Timer.Revision

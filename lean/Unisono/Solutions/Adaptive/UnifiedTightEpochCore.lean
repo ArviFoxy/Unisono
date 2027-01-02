@@ -634,7 +634,7 @@ def stepEpochHist [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams
     hist ++ [⟨0, levelListFn tp.knobs.maxLat lv, tgtLat⟩]
   else if stS.switchFrame + swCool ≤ nextFrame then
     let lv := computeLevelList cfg tp edges tgtLat rounds stS.levels
-    if acceptRevision cfg tp edges tgtLat rounds stS.levels lv then
+    if acceptRevision cfg tp edges tgtLat rounds stS.curRoundStats stS.levels lv then
       hist ++ [⟨nextFrame, levelListFn tp.knobs.maxLat lv, tgtLat⟩]
     else hist
   else hist

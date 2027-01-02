@@ -20,7 +20,8 @@ Their numerical values can change with the history length.
 
 **Replay versions.** The [refill experiment](#overlap-between-delivery-and-refill)
 compares a rejected change with the sender at `5d9f890`. The current
-sender retains the [fractional delay review](#holding-a-delay-between-two-grid-points).
+sender extends the [fractional delay review](#holding-a-delay-between-two-grid-points)
+with an estimate of the lag and pace at each moving receiver.
 The 64-draw HiFi tables and
 the counts of 320 timer commitments in the older analyses below
 predate that rule. The [scheduled copy comparison](#timing-a-copy-before-feedback),
@@ -3863,9 +3864,11 @@ A gradual descent can put a delay inside a delivery bin. Charging that
 delay as the lower endpoint can give a later refill credit for the
 entire bin, even when the shorter delay would already play much of it.
 The [sender](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
-checks the proposed schedule a second time if any delay would rise from
-inside a bin. All speakers keep their old schedule or take the new one
-together. The sender still processes the reports on a hold.
+checks the proposed schedule a second time if any delay would rise
+from inside a bin. Treating each step as a new terminal target could
+veto a gradual descent already underway.
+All speakers keep their old schedule or take the new one together.
+The sender still processes the reports on a hold.
 
 The two endpoint miss fractions are priced using the coverage credit
 at the actual delay. Spread uses the continuous group mean. The
@@ -3898,14 +3901,90 @@ can keep the same effective action or send the opposite schedule on
 the gated sync packets at a review. It must be admissible on every
 input. Later choices are reoptimized.
 
-For each pair of continuations, z is the conditional expected saving
-in clipped stream cost given the sender's two retained states. Let a be
-the smaller forecast regret per speaker scaled by the allocated
-exposure. It vanishes outside a review. `pair_bounds` charges the
-positive part of z − a and credits the negative part of z on the
-same pair before optimizing. The unpaid part
-of the paired price is at most E[a]. `between_bounds` preserves both
-outside terms of the Bellman comparison. `horizon` and
+##### Acquiring the proposed delay
+
+The sender takes the advertised delay, estimated lag ℓ and last
+continuous pace deviation v from the round being closed. The retained
+history still supplies the delivery estimates. The receiver estimates
+the time of the next output block minus the capture time of the next
+due position (last played position plus 1 − u). It uses the capture
+header and an estimate of the clock offset, then clips the reported
+lag to [0, maxLat + lqrClampDur]. The offline comparison uses the
+unclipped physical lag. A silent slot advances
+the output timeline while the playhead stays still. A large lag can
+coexist with missing packets. It says nothing about whether the
+receiver holds the required frames.
+
+Let T denote the review period, u the speed limit, ρ the roughness
+weight and M the miss weight times the nominal sample rate. For a
+terminal delay y, put z = y − ℓ. Approximate the motion over T by
+linear changes of pace from v to a at the midpoint and back to zero.
+The integrated gain in buffered seconds is −T(v + 2a)/4. Charge the
+remaining movement once at the miss price and integrate the square
+of the rate of change of pace. The price per second is
+
+    Q(z,v,a) = (M/T) |z + T(v + 2a)/4| + (2ρ/T²) ((a − v)² + a²).
+
+The midpoint matching z exactly is −v/2 − 2z/T. For positive ρ, project
+this midpoint onto the interval centered at v/2 with radius MT²/(16ρ).
+For zero ρ skip this projection. In both cases project onto [−u,u].
+For the resulting a*, [`stock_min`](../lean/Unisono/Bellman/Revision.lean)
+proves Q(z,v,a*) + (4ρ/T²)(a − a*)² ≤ Q(z,v,a) for every feasible a.
+The receiver still follows its discrete feedback and availability
+tests. This minimization prices a planned motion only.
+
+Let V(y,ℓ,v) denote the minimized price. Compare y with the held
+delay x using D(ℓ,v) = V(y,ℓ,v) − V(x,ℓ,v). The receiver can take
+more than one round to reach y. Preserve the existing transition,
+speed and retention forecast P and correct only for the starting state.
+
+    price = P + ∑ moving speakers [D(ℓ,v) − D(x,0)].
+
+`stock_sum`, `reference_sum` and `motion_eq` verify this expression.
+If a report for a moving speaker is missing or refers to another
+advertised delay, the sender uses P alone. The total price may
+decrease if the receiver has already acquired part of the needed
+delay. The five actual stream objectives are unchanged.
+
+For each moving speaker, compare the report (ℓ,v) with the lag and
+pace (k,w) at the review. The latter uses the same playhead definition,
+the actual receiver memory and the physical output and capture
+timelines. It is available to the analysis alone. `marginal_bounds`
+bounds the absolute error in the price difference by
+
+    2 min( (M/T) |y − x|,
+           (M/T) (|ℓ − k| + T |v − w|/4)
+           + (2ρ/T²) (2u + |v| + |w|) |v − w| ).
+
+The first expression compares the two targets at a fixed state.
+The second uses the same feasible motion at two states and then
+minimizes. Either comparison can be the smaller. Both use the observed
+state and the issued proposal on the same path.
+
+Repricing shifts both forecast endpoints by δ, the reported fee minus
+the current fee. P and the steady reference cancel (`repricing_eq`).
+Keep the original decision. Let a be its worst regret
+on this shifted interval, per speaker and scaled by the allocated
+exposure. Off a review a is zero. On a fallback the shift is zero and
+the fallback error remains in the residual.
+
+For one pair of continuations, let d be the alternative's saving in
+clipped stream cost. Let I be the information in the sender's two
+retained states, z = E[d | I] and q = E[a | I]. These are mathematical
+conditional means. The sender has no access to future playback or to
+the current hidden receiver state. Using x₊ = max(0, x), the comparison
+charges
+
+    bill = (E[(z − q)₊] − E[(−z)₊])₊.
+
+`bill_le_unprojected` proves that this cannot cost more than using a
+directly in place of q. Unobserved variations can cancel before the
+positive part. `reviewRisk_eq` preserves E[q] = E[a]. For a bound that
+can use paired trajectories, `bill_le_replay` gives bill ≤ E[(d − a)₊].
+The two continuations and the actual receiver state must come from
+the same world. `pair_bounds` places the positive difference of the
+expected costs between bill and bill + E[a]. `between_bounds` preserves
+both outside terms of the Bellman comparison. `horizon` and
 `excess_le_revision` carry the resulting price to the full-prior
 comparison with every admissible competitor.
 
@@ -3930,29 +4009,194 @@ when the report history is empty. A grid point contributes zero width.
 `risk_le_reports` uses the full-prior expectation of this bound for
 the old and new deadlines of each changed speaker.
 
-There is also a uniform bound. A review requires an increase from a
-delay inside a bin. The continuous adjustment limits descent and
-cannot produce that increase. The proposed delay for at least one
-speaker must therefore be a grid point (`rise_on_grid`). Among R
-speakers at most 2R − 1 endpoints can contribute width. Each costs
-at most M. After taking half the width and averaging over speakers,
-the regret before scaling is bounded by M × (1 − 1/(2R)) for R ≥ 1.
-With no speakers the review never fires.
+When a delay rises from between grid points, the continuous descent
+limit cannot produce the increase. The proposed delay for at least
+one speaker must therefore land on the grid (`rise_on_grid`).
+At most 2R − 1 endpoints among R speakers can
+contribute width. For R ≥ 1, `review_sum` and `worst_per_speaker`
+bound half the width per speaker by M × (1 − 1/(2R)). With no
+speakers the review never fires. Write r = max(1, R).
+
+Let m = (l + h)/2 and w = (h − l)/2 in group cost per second.
+The sender changes the schedule exactly when m > 0. Repricing replaces
+m by m + δ while preserving w. For the original action let A be its
+worst regret after repricing. `crossing_eq` and `crossing_bounds` give
+
+    (A − w)₊ = 0          if the two choices agree
+             = |m + δ|    otherwise
+             ≤ (ε − |m|)₊ whenever |δ| ≤ ε.
+
+At a corrected tie, holding and switching have equal worst regret.
+An unchanged choice can have a worse price, but still fits inside
+the original half-width. `reversal_eq` uses the sum of the individual
+price errors with their signs before taking the positive part.
 
 Each completed round consumes at least one round duration of capture,
-including when the command stays put. With total exposure α divided
-by the maximum number of rounds, `risk_uniform` bounds the sum of E[a]
-at every horizon. `excess_le_review_limit` gives the resulting comparison
-against every admissible policy on the full prior.
+including when the command stays put. Divide total exposure α by the
+maximum number of rounds. At every horizon `risk_uniform` bounds the
+sum of expected forecast regrets by α M × (1 − 1/(2r)).
+`review_reversals` allows that same budget for the half-widths and
+adds only the expected scaled overruns (A − w)₊ per speaker.
+`excess_le_reversals` keeps these overruns in the same horizon
+limit as the remaining costs. `reversalRisk_le` bounds them by
+the positive increases in regret after repricing. `feedbackRisk_le`
+integrates the marginal error on the actual reviews, and
+`feedback_uniform` bounds this contribution by α M × 2 maxLat / T.
+Neither calculation conditions the prior on a review or assumes that
+its state is independent of delivery.
+`reviewRisk` uses E[a] directly, retaining any reduction in regret.
 
-    excess cost ≤ limsup of remaining costs + α M × (1 − 1/(2 max(1, R))).
+The separate uniform limits can charge one speaker for two uncertain
+deadlines and a move across the full latency range at once. The
+implemented proposal rules out this combination. Write X = maxLat
+and d = min(X, drainStep). For each speaker there are two cases.
 
-The previous analysis clipped each review allowance at the nominal
-miss price. This proof removes the clip. For two speakers the uniform
-coefficient drops from 1 to 3/4. The remaining costs include the error
-of the posterior comparison and change with α. Setting α to zero puts
-the entire price back in those costs. There is no corresponding claim
-of a 25% improvement in playback or in the full optimality gap.
+* A destination on the grid has at most one uncertain endpoint.
+  Its contribution to half the width plus the absolute price error
+  is at most M A, where A = 1/2 + 2X/T.
+* A destination between grid points must be a gradual decrease.
+  Both endpoints may be uncertain, but the change is at most d.
+  Its contribution is at most M B, where B = 1 + 2d/T.
+
+At least one speaker takes the first case. `combined_width` sums these
+prices for the proposed schedule even if the sender rejects it.
+`reassessed_limit` bounds the regret of the actual decision after
+repricing, including the fallback case where the price stays fixed.
+`review_uniform` and `excess_le_review_limit` carry it
+through the full prior and the horizon limit.
+
+    C = (A + (r − 1) max(A,B)) / r
+    excess cost ≤ limsup of remaining costs + α M C.
+
+[`combinedFactor`](../lean/Unisono/Bellman/PlaybackKernel.lean)
+computes C in both the proof and evaluator. `combinedFactor_bounds`
+proves 0 ≤ C ≤ 1 − 1/(2r) + 2X/T. With the example two speakers,
+X = 2 s and T = 10 s, the separate coefficient is 1.15. Run
+`unified-eval --proof-prior --limits-only` and read the
+`review limits` lines. The combined coefficient is 0.950258199 on
+HiFi, 0.950412393 on Video and 0.950416667 on the other six profiles.
+At 48 kHz and unit miss price this reduces the allowance from 55,200
+to 45,612–45,620 per speaker-second per unit of exposure. This is
+still a coarse bound on the review alone.
+
+The remaining costs change with α. Setting α to zero restores the
+entire posterior comparison there. The residual still includes
+differences between the motion model and actual coverage, roughness,
+synchronization, latency and tracking, together with the value of
+later actions. The estimate does not establish positive savings over
+silence or a small total gap.
+
+##### What does receiver feedback change?
+
+Run the same historical prior on seeds 0 through 7 for each of Unit,
+HiFi, Live, LipSync, Monitor, Video, Smooth and Stage. These are eight
+world draws scored under eight weight profiles. For example,
+
+```sh
+lean/.lake/build/bin/unified-eval --prior lean/fixtures/historical-prior.json \
+  --profile HiFi --seed 0 --runs 1 --warm 40 --history 0 --seconds 12 \
+  --drain 3 --trace-levels
+```
+
+An earlier experiment extended the review to any move for which a
+changed delay landed on the grid and all moving speakers had matching
+reports. It charged the full one-round acquisition price plus retention
+in those cases. Compared with the sender at `a031c9e`, six
+scores worsened and 58 stayed the same. This changed both the review
+trigger and the price. The counts cannot isolate their effects.
+
+On Unit seed 7 this rule kept both delays at 64.8 ms. The first
+proposed move cost 2,339.04 per second from the reports and 2,340.50
+from the actual receiver states. The previous motion forecast charged
+80.13. Correcting the state alone would still have blocked the move.
+The speakers lost 776 and 643 outputs to unavailable audio in the
+scored window, up from zero. On Unit seed 2 the loss also increased
+when scoring all 52 seconds including startup, from 268.89 to 282.92
+per speaker-second. This is why the current review preserves the
+original transition horizon and uses only the difference D(ℓ,v) − D(x,0).
+
+With that correction the playback summaries matched the previous
+controller on all 64 runs. Adding `--windows` enables the physical
+deadline scans and can raise the diagnostic `serviceReserve`. This
+lower bound is separate from the actual number of misses.
+There were 16 reviews on 15 runs, including
+warmup. All 16 received matching reports. The sender held five times.
+The largest absolute lag error was 2.420 ms and the largest absolute
+pace error was 0.000829. On every review the state discrepancy bound
+was smaller than the bound using only the move size.
+
+Repricing the move with the current receiver states would have changed
+three decisions. On Live seed 1 the group forecast ranged from −58.20
+to +73.14 per second. The sender accepted. Repricing reduced both
+endpoints by 13.04, moving the midpoint from +7.47 to −5.57.
+The other two reversals were on Live and Smooth seed 3. These are
+changes in the forecast decision. Actual costs of the unchosen holds
+remain unknown.
+
+##### When could extra delay help?
+
+On HiFi seed 0 the only fractional rise review came at 50.035 s.
+The shortage was already underway by then. To test earlier choices,
+change just one issued command in each replay, then let all subsequent
+decisions use the resulting state. Run the following with N from 1 to 4.
+
+```sh
+lean/.lake/build/bin/unified-eval --prior lean/fixtures/historical-prior.json \
+  --profile HiFi --seed 0 --runs 1 --warm 0 --history 0 --seconds 52 \
+  --drain 3 --trace-levels --price-higher "$N" 72
+```
+
+Index 72 (1,036.8 ms) was selected with hindsight from the
+[earlier deadline analysis](#when-does-the-forecast-rule-out-every-increase).
+The extra search is a diagnostic. Its forecast prices one review
+period. Realized savings use the whole 52 seconds including startup.
+Both columns are in cost per speaker-second, with positive values
+favoring the increase. Compare the signs because the magnitudes
+refer to different windows. Misses include skipped frames
+and silent outputs across the two speakers.
+
+| Review | Time (s) | Issued delay (ms) | Forecast saving | Misses | Realized saving |
+|---|---:|---:|---:|---:|---:|
+| Unchanged | | | | 146,739 | 0 |
+| 1 | 10.011 | 922.218 | −561.73 | 133,499 | 109.19 |
+| 2 | 20.017 | 919.636 | −574.86 | 132,900 | 118.96 |
+| 3 | 30.023 | 917.054 | −587.98 | 132,649 | 125.32 |
+| 4 | 40.029 | 914.472 | −601.36 | 133,224 | 124.30 |
+
+At 40 s the [physical scan](unified-world-audit.md#what-service-does-the-prior-imply)
+required over 1,581.9 ms and 989.6 ms of starting inventory respectively
+to avoid additional misses. An announced delay need not equal the
+inventory held at the time. Changing the command at review 4 saved
+13,515 misses, with RMS separation on jointly played frames rising
+from 0.349 to 0.356 ms.
+
+Repeat review 4 with the same index on seeds 1–16. On six draws the
+issued command was already higher, so the diagnostic made no change.
+On the other ten it increased loss every time, by 187.81 to 916.00
+per speaker-second. The receiver rejected **736,774 additional outputs
+on timing** across those ten runs while avoiding only 1,878 misses
+from unavailable audio. Skips and late callbacks were unchanged.
+On seed 7 alone the command went from 64.8 to 1,036.8 ms. It avoided
+1,419 unavailable outputs but added 92,814 timing rejections. A
+receiver has to build the delay by slowing or waiting. The extra
+delay can itself cause a long silence.
+
+This comparison tests one command selected on seed 0, with different
+starting delays across draws. It gives no estimate of the best
+causal action. A useful forecast must value the **misses avoided
+after paying to build the buffer**, given what the sender can
+observe at the time.
+
+The opposite problem appears on seed 3. With no delivery reports the
+initial proposal set both delays to 1,479.2 ms. At the next decision
+the sender had 1,981 and 1,882 reports. Its new proposal before
+limiting the descent was 793.8 ms. The issued command was 1,476.618 ms.
+At the HiFi descent limit of 2.582 ms per 10 s round it would take
+at least 266 rounds to move from the opening delay to 793.8 ms.
+This restriction comes from the controller. It illustrates how a
+poor opening estimate could persist long after better evidence arrives.
+The opening occurs only once, so a long transient alone does not
+establish a long-run loss.
 
 ##### Overlap between delivery and refill
 

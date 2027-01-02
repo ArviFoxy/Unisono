@@ -254,6 +254,9 @@ structure AlgSpeakerStats (K : Type) where
   prevDelay : K
   jitSum : K
   jitCnt : Nat
+  /-- Latest (announced level, estimated reserve in seconds, pace deviation).
+  This belongs to a single round. Do not pool it with older histograms. -/
+  stock : Option (K × K × K) := none
 
 /-- Wire messages exchanged between hosts (strictly zero leaked environment parameters). -/
 inductive AlgMsg (H : Type) (R : Nat) (K : Type) where
@@ -941,7 +944,7 @@ def updateDevOrigin (devWin : Nat) (D : K) (b : Nat) (safeRep : K)
 /-! ### Component 3: Coupled sender delay selection from the delivery forecast -/
 
 def AlgSpeakerStats.empty (latGrid : Nat) : AlgSpeakerStats K :=
-  ⟨List.replicate (max 1 latGrid + 1) 0, 0, 0, false, s0, s0, 0⟩
+  ⟨List.replicate (max 1 latGrid + 1) 0, 0, 0, false, s0, s0, 0, none⟩
 
 /-- Quadratic latency grid point `G(j) = maxLat * (j / latGrid)²`. -/
 def gridPoint (latGrid : Nat) (maxLat : K) (j : Nat) : K :=
@@ -970,7 +973,8 @@ def recordDelay (kn : TightKnobs K) (s : AlgSpeakerStats K) (d : K) : AlgSpeaker
       (sAdd s.jitSum diff, s.jitCnt + 1)
     else (s.jitSum, s.jitCnt)
   if b ≤ gN then
-    { counts := s.counts.set b (s.counts.getD b 0 + 1)
+    { s with
+      counts := s.counts.set b (s.counts.getD b 0 + 1)
       unrecovered := s.unrecovered
       total := s.total + 1
       hasPrev := true, prevDelay := d, jitSum := jitSum1, jitCnt := jitCnt1 }
@@ -2186,6 +2190,95 @@ def deadlineBand (cfg : AlgConfig H R K) (p : DerivedParams K)
   let right := sMul price b
   (sMin left right, sMax left right)
 
+/-- Report the receiver's estimate of captured time ahead of its next
+due position, with the last continuous pace deviation. This uses the
+local output timeline, clock estimate and the current audio header.
+A gap keeps the playhead fixed while the output timeline advances.
+Exclude a playhead that still follows the previous schedule. -/
+def reportStock [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (r : Fin R) (first : Nat) (stamp : K)
+    (a : AlgSpeakerStats K) : AlgSpeakerStats K :=
+  let stock := (assocGet st.lastPlayed r none).bind fun (_,x,v,_) =>
+    if AlgScalar.lt x (AlgScalar.ofNat st.switchFrame) then none else
+      let k := assocGet st.outCount r 0 * cfg.outBlock r
+      let out := sAdd (assocGet st.outOrigin r s0) (sDiv (AlgScalar.ofNat k) cfg.rate)
+      let synced := sSub out (offsetFromSender cfg h st out)
+      let due := sAdd x (sSub s1 p.knobs.speedBound)
+      let capture := sAdd stamp (sDiv (sSub due (AlgScalar.ofNat first)) cfg.rate)
+      let lag := sMax s0 (sMin (sAdd p.knobs.maxLat p.knobs.lqrClampDur) (sSub synced capture))
+      some (assocGet st.levels r s0,lag,v)
+  { a with stock }
+
+/-- Nominal change in buffered seconds over a round. Pace deviation
+starts at v, passes through a at the midpoint and ends at zero.
+The two trapezoids integrate the pace without a time discretization. -/
+def pacedStock (T v a : K) : K :=
+  sNeg (sMul T (sDiv (sAdd v (sAdd a a)) (sQ 4 1)))
+
+/-- Per-second cost of a reserve change z. Charge the part outside
+the paced motion once in sample units, and the two changes of speed
+at the roughness price. No charge for a constant speed offset. -/
+def stockCost (T M ρ v z a : K) : K :=
+  let jump := sDiv (sMul M (AlgScalar.abs (sSub z (pacedStock T v a)))) T
+  let d := sSub a v
+  let rough := sDiv (sMul (sAdd ρ ρ) (sAdd (sMul d d) (sMul a a))) (sMul T T)
+  sAdd jump rough
+
+/-- Minimize stockCost over the speed interval. The ideal midpoint
+would acquire exactly z. Shrinking toward the unconstrained minimum
+of the roughness term gives the absolute-value proximal step. -/
+def stockPace (T u M ρ v z : K) : K :=
+  let center := sDiv v (sQ 2 1)
+  let ideal := sNeg (sAdd center (sDiv (sAdd z z) T))
+  let pace := if AlgScalar.lt s0 ρ then
+      let radius := sDiv (sMul M (sMul T T)) (sMul (sQ 16 1) ρ)
+      sMax (sSub center radius) (sMin (sAdd center radius) ideal)
+    else ideal
+  sMax (sNeg u) (sMin u pace)
+
+/-- Compare two terminal levels from the *same* stock and velocity.
+Only the newest round may supply the observation. -/
+def stockValue (cfg : AlgConfig H R K) (p : DerivedParams K) (lag v level : K) : K :=
+  let T := p.knobs.ermRoundDur
+  let M := forecastMissPrice cfg p
+  let ρ := p.weights.roughness
+  let z := sSub level lag
+  stockCost T M ρ v z (stockPace T p.knobs.speedBound M ρ v z)
+
+/-- Accumulate the difference in minimum acquisition costs for the
+moving speakers. Use only the open round, never the histogram history.
+Require a matching report from each moving speaker. -/
+def stockChange (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (recent : List (Fin R × AlgSpeakerStats K)) (prev next : List (Fin R × K)) :
+    Option K :=
+  (List.finRange R).foldl (fun (acc : Option K) r =>
+    let x := assocGet prev r s0
+    let y := assocGet next r s0
+    if AlgScalar.lt x y || AlgScalar.lt y x then
+      let data := (assocGet recent r (AlgSpeakerStats.empty p.knobs.latGrid)).stock
+      acc.bind fun total => data.bind fun (level,lag,v) =>
+        if AlgScalar.lt level x || AlgScalar.lt x level then none else
+          some (sAdd total (sSub (stockValue cfg p lag v y) (stockValue cfg p lag v x)))
+    else acc) (some s0)
+
+/-- Price the same move from steady playback at the advertised delay. -/
+def stockReference (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev next : List (Fin R × K)) : K :=
+  (List.finRange R).foldl (fun total r =>
+    let x := assocGet prev r s0
+    let y := assocGet next r s0
+    sAdd total (sSub (stockValue cfg p x s0 y) (stockValue cfg p x s0 x))) s0
+
+/-- Preserve the horizon, speed reserve and retention price of the
+schedule forecast. Use the one-round plan only for the change caused
+by starting away from steady playback. Requiring exact acquisition
+within one round would charge misses even for a gradual transition. -/
+def reviewMotion (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (recent : List (Fin R × AlgSpeakerStats K)) (prev next : List (Fin R × K)) : K :=
+  let base := motionPrice cfg p prev (fun r => assocGet next r s0)
+  (stockChange cfg p recent prev next).elim base
+    (fun cost => sAdd base (sSub cost (stockReference cfg p prev next)))
+
 /-- A rise from inside a bin may earn only part of its delivery
 benefit. Reconsider the whole coordinated proposal in that case. -/
 def reviewNeeded (p : DerivedParams K) (prev next : List (Fin R × K)) : Bool :=
@@ -2198,11 +2291,11 @@ schedule. Equal deadlines share one forecast, so their uncertainty
 cancels. Spread, timing and the transition use continuous commands. -/
 def reviewBand [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgt : K)
-    (rounds : List (List (Fin R × AlgSpeakerStats K)))
+    (rounds : List (List (Fin R × AlgSpeakerStats K))) (recent : List (Fin R × AlgSpeakerStats K))
     (prev next : List (Fin R × K)) : K × K :=
   let old := fun r => assocGet prev r s0
   let new := fun r => assocGet next r s0
-  let base := sSub (sSub (levelSpread p old) (levelSpread p new)) (motionPrice cfg p prev new)
+  let base := sSub (sSub (levelSpread p old) (levelSpread p new)) (reviewMotion cfg p recent prev next)
   (List.finRange R).foldl (fun cost r =>
     let x := old r
     let y := new r
@@ -2222,9 +2315,10 @@ def preferRevision (gain : K × K) : Bool :=
 
 def acceptRevision [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgt : K)
-    (rounds : List (List (Fin R × AlgSpeakerStats K)))
+    (rounds : List (List (Fin R × AlgSpeakerStats K))) (recent : List (Fin R × AlgSpeakerStats K))
     (prev next : List (Fin R × K)) : Bool :=
-  !reviewNeeded p prev next || preferRevision (reviewBand cfg p edges tgt rounds prev next)
+  !reviewNeeded p prev next ||
+    preferRevision (reviewBand cfg p edges tgt rounds recent prev next)
 
 /-- Apply a coordinated schedule at a capture boundary after both the
 cooldown and the price comparison permit it. On a hold preserve both
@@ -2240,7 +2334,7 @@ def updateSenderLevels [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParam
     (lv, lv, 0)
   else if st.switchFrame + swCool ≤ nextFrame then
     let lv := computeLevelList cfg p edges tgtLat rounds st.levels
-    if acceptRevision cfg p edges tgtLat rounds st.levels lv then
+    if acceptRevision cfg p edges tgtLat rounds st.curRoundStats st.levels lv then
       (st.levels, lv, nextFrame)
     else (st.prevLevels, st.levels, st.switchFrame)
   else
@@ -2342,7 +2436,8 @@ def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h 
     let rawD := sAdd (sAdd (sAdd (sSub now capRead) (cfg.speakerLead r)) (cfg.outBlockDur r))
       (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) kn.delayPad)
     let cur := assocGet acc r emptyS
-    assocSet acc r (if lost then recordLost cur else recordDelay kn cur rawD))
+    assocSet acc r (if lost then recordLost cur else
+      reportStock cfg p h st r first capRead (recordDelay kn cur rawD)))
     st.curRoundStats
   ⟨{ stTmp with
       capRing := ring1, capCount := b + 1, capOrigin := orig1, hasCapOrigin := true
@@ -2482,7 +2577,8 @@ def receiveAudio [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (
         spks.foldl (fun acc2 r =>
           let rawD := sAdd (sAdd (sAdd netD (cfg.speakerLead r)) (cfg.outBlockDur r))
             (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) kn.delayPad)
-          assocSet acc2 r (recordDelay kn (assocGet acc2 r emptyS) rawD)) acc)
+          assocSet acc2 r (reportStock cfg p h st r first capRead
+            (recordDelay kn (assocGet acc2 r emptyS) rawD))) acc)
         st.curRoundStats
       if 0 < expired then
         spks.foldl (fun acc r =>

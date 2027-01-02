@@ -5359,6 +5359,70 @@ private def timelyProbes (cfg : AlgConfig (Fin H) R Float) (deadline sent : Floa
   sent ≤ deadline && cfg.remotes.all (fun dst => act.sends.any (fun x =>
     x.1 == dst && match x.2.1 with | .ping _ => true | _ => false))
 
+/-- Replay the very same two reserve changes after the decision, first
+using the report and then the receiver at the time of review. -/
+private def inspectStock (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (world : Sample H R) (states : Vector (AlgState (Fin H) R Float) H)
+    (recent : List (Fin R × AlgSpeakerStats Float))
+    (prev next : List (Fin R × Float)) (fee : Float) (band : Float × Float) :
+    Except String String := do
+  let mut report := 0.0
+  let mut actual := 0.0
+  let mut bound := 0.0
+  let mut maxLag := 0.0
+  let mut maxPace := 0.0
+  let mut travel := 0.0
+  for r in List.finRange R do
+    let x := assocGet prev r 0
+    let y := assocGet next r 0
+    if x == y then continue
+    let st := states[cfg.host r]
+    let out := world.outs[r].line
+    let cap := world.cap.line
+    let k := assocGet st.outCount r 0 * cfg.outBlock r
+    let some (_,pos,_,_) := assocGet st.lastPlayed r none
+      | throw "Stock report without a receiver playhead"
+    let due := pos + (1 - p.knobs.speedBound)
+    if out.starts.size ≤ k / out.block + 1 ||
+        cap.starts.size ≤ (natFloor due + 1) / cap.block + 1 then
+      return "stockReference=beyondTrace"
+    let a := Timer.Revision.reportedStock p recent r
+    let b := Timer.Revision.currentStock cfg p r cap.time out.time st
+    let estimate := Timer.Revision.marginal cfg p x y a
+    let current := Timer.Revision.marginal cfg p x y b
+    let error := Timer.Revision.marginalError cfg p x y a b
+    let cost := forecastMissPrice cfg p / p.knobs.ermRoundDur
+    let limit := 2 * cost * (y-x).abs
+    let tol := 1e-8 * (1 + estimate.abs + current.abs + limit)
+    unless current.isFinite && error.isFinite && (estimate-current).abs ≤ error + tol &&
+        error ≤ limit + tol && limit ≤ 2 * cost * p.knobs.maxLat + tol do
+      throw "Reserve estimation error exceeded the change in acquisition cost"
+    report := report + estimate
+    actual := actual + current
+    bound := bound + error
+    travel := travel + limit
+    maxLag := max maxLag (a.1-b.1).abs
+    maxPace := max maxPace (a.2-b.2).abs
+  unless fee == report && (report-actual).abs ≤ bound + 1e-8*(1+travel) do
+    throw "Inconsistent group acquisition price"
+  let d := report-actual
+  let choice := preferRevision (band.1+d,band.2+d)
+  let mid := (band.1+band.2)/2
+  let overrun := deliveryRegret mid d
+  let cap := timerDecisionRounding mid bound
+  let same := choice == preferRevision band
+  let check := if same then 0 else (mid+d).abs
+  let tol := 1e-8 * (1+mid.abs+travel)
+  unless (overrun-check).abs ≤ tol && overrun ≤ cap+tol && cap ≤ bound+tol do
+    throw "A report reversal exceeded the price error beyond the forecast margin"
+  let factor := Timer.Revision.combinedFactor R p.knobs.ermRoundDur p.knobs.maxLat (drainStep p)
+  let limit := (max 1 R).toFloat * forecastMissPrice cfg p * factor
+  unless (band.2-band.1)/2 + travel ≤ limit + tol do
+    throw "The proposed motion and delay uncertainty exceeded their joint limit"
+  return s!"currentFee={actual} feeError={(report-actual).abs} errorCap={bound} moveCap={travel} " ++
+    s!"lagErrorMs={1000*maxLag} paceError={maxPace} currentChoice={choice} " ++
+    s!"reversalCost={overrun} reversalCap={cap}"
+
 set_option maxHeartbeats 600000 in
 /-- Run the shared controller on a single chronologically ordered queue.
 Priorities match State.key. Serial numbers break equal-rank ties in send order. -/
@@ -5810,14 +5874,30 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         if traceLevels && !old.levels.isEmpty &&
             old.switchFrame + levelSwitchCooldown cfg params.knobs ≤ old.capCount * cfg.capBlock then
           let offer := computeLevelList cfg params st.edges st.lastTarget st.roundHist old.levels
+          unless st.roundHist.getLast?.map (fun s => s.map (fun x => (x.1,x.2.stock))) ==
+              some (old.curRoundStats.map (fun x => (x.1,x.2.stock))) do
+            throw "The sender must use the round just closed"
           if reviewNeeded params old.levels offer then
-            let band := reviewBand cfg params st.edges st.lastTarget st.roundHist old.levels offer
+            let band := reviewBand cfg params st.edges st.lastTarget st.roundHist old.curRoundStats old.levels offer
             let take := preferRevision band
             unless band.1 ≤ band.2 && take == committed old st &&
                 (if take then st.levels == offer else
                   st.levels == old.levels && st.prevLevels == old.prevLevels &&
                     st.switchFrame == old.switchFrame) do
-              throw "Fractional deadline review disagrees with the issued schedule"
+              throw "Deadline and inventory review disagrees with the issued schedule"
+            if let some fee := stockChange cfg params old.curRoundStats old.levels offer then
+              let prior := motionPrice cfg params old.levels (fun r => assocGet offer r 0)
+              let motion := reviewMotion cfg params old.curRoundStats old.levels offer
+              let reference := stockReference cfg params old.levels offer
+              let observations := old.curRoundStats.map fun (r,a) => (r,a.stock)
+              unless fee.isFinite && motion.isFinite && prior.isFinite &&
+                  motion == prior + (fee-reference) do
+                throw "Inconsistent reserve correction"
+              let comparison ← inspectStock cfg params world states old.curRoundStats old.levels offer fee band
+              decisions := decisions.push (s!"t={t} stockGainCost={fee} totalMotion={motion} " ++
+                s!"announcedMotion={prior} referenceFee={reference} feeCorrection={fee-reference} " ++
+                s!"stockState={observations} stockAccepted={take} {comparison} " ++
+                s!"heldLevels={old.levels} offeredLevels={offer}")
             decisions := decisions.push (s!"t={t} reviewLow={band.1} reviewHigh={band.2} " ++
               s!"reviewAccepted={take} heldLevels={old.levels} offeredLevels={offer}")
       if committed states[h] st then
@@ -9662,10 +9742,53 @@ private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPar
   let full : List (Fin 2 × Float) := [(0,top),(1,top)]
   let reports := [[(0,onTime),(1,onTime)]]
   check (reviewNeeded drain held full && !reviewNeeded drain full held &&
-    !acceptRevision localCfg drain [] 0 reports held full &&
-    acceptRevision localCfg drain [] 0 reports full held &&
-    reviewBand localCfg drain [] 0 reports held held == (0,0))
+    !acceptRevision localCfg drain [] 0 reports [] held full &&
+    acceptRevision localCfg drain [] 0 reports [] full held &&
+    reviewBand localCfg drain [] 0 reports [] held held == (0,0))
     "a costly refill with no delivery gain keeps the fractional command and allows descent"
+  -- Both slopes are linear in time. The unrestricted midpoint for a
+  -- quarter second rise is -3/8, costing (25+9)/128 in roughness.
+  let pace := stockPace (2 : Float) 1 4 1 (1/4) (1/4)
+  let price := stockCost (2 : Float) 4 1 (1/4) (1/4)
+  check (pace == -3/8 && pacedStock (2 : Float) (1/4) pace == 1/4 &&
+    price pace == 17/64 && price pace < price 0 && price pace < price (-1/2) &&
+    stockPace (2 : Float) (1/4) 4 1 (1/4) (1/4) == -1/4 &&
+    stockPace (2 : Float) 1 1 1 0 1 == -1/4 &&
+    stockPace (2 : Float) 1 4 0 0 1 == -1 &&
+    stockPace (2 : Float) 1 0 1 (1/4) 1 == 1/8)
+    "a fill pays for both speed changes and any residual jump, respecting the speed cap"
+  let measure := {localCfg with rate := 4, devBlockSize := fun _ => 1}
+  let measured := {drain with
+    knobs := {kn with speedBound := 1/4, ermRoundDur := 2, maxLat := 3/4, latGrid := 2}
+    weights := {drain.weights with missed := 1, roughness := 1}}
+  let old : List (Fin 2 × Float) := [(0,1/2),(1,1/2)]
+  let next : List (Fin 2 × Float) := [(0,3/4),(1,1/2)]
+  let state := {AlgState.init (H := Fin 3) kn.latGrid with
+    levels := old, lastPlayed := [(0,some (3,2.25,0,0))], outCount := [(0,4)]}
+  let snapshot := reportStock measure measured measure.sender state 0 1 0 onTime
+  let shifted := reportStock measure measured measure.sender
+    {state with outOrigin := [(0,10)]} 0 1 10 onTime
+  let costs := fun a => stockChange measure measured [(0,a)] old next
+  let base := motionPrice measure measured old (fun r => assocGet next r 0)
+  let repriced := fun a => reviewMotion measure measured [(0,a)] old next
+  check (snapshot.stock == some (1/2,1/2,0) && shifted.stock == snapshot.stock &&
+    costs snapshot == some (1/16) && costs {snapshot with stock := some (1/2,3/4,0)} == some (-1/16) &&
+    costs {snapshot with stock := some (1/4,1/2,0)} == none &&
+    stockChange measure measured [] old next == none &&
+    stockReference measure measured old next == 1/16 && repriced snapshot == base &&
+    repriced {snapshot with stock := some (1/2,3/4,0)} == base - 1/8 &&
+    reviewMotion measure measured [] old next == base &&
+    (reportStock measure measured measure.sender {state with switchFrame := 3} 0 1 0 onTime).stock.isNone)
+    "steady playback preserves the schedule price, acquired reserve reduces it and stale data have no effect"
+  check (reviewNeeded measured old next &&
+    acceptRevision measure measured [] 0 [] [(0,snapshot)] old next ==
+      acceptRevision measure measured [] 0 [] [] old next &&
+    acceptRevision measure measured [] 0 [] [(0,snapshot)] old [(0,3/16),(1,1/2)])
+    "a steady report preserves the fractional rise decision and permits a descent"
+  let limit := Timer.Revision.combinedFactor (K := Float)
+  check (limit 1 4 1 0 == 1 && limit 2 4 1 (1/4) == 17/16 &&
+    limit 2 4 1 2 == 5/4 && limit 3 1 1 (1/4) == 5/2)
+    "one grid endpoint is certain and a long move cannot also pay two uncertain endpoints"
   let descend (x : Float) := chooseLevelsHystList localCfg drain [] 0 (fun _ => onTime) [(0,x),(1,0)]
   check (descend top == [once,0] && descend once == [twice,0] &&
     descend (gridSnap gate once) != descend once)
@@ -15449,6 +15572,13 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     IO.println (s!"{label} buffer review survival {fmtF beta 9} additional rounds {fmtF more 9}, " ++
       s!"discount after history window {fmtF (Float.pow beta (max 1 tkn.ermWindow).toFloat) 9} " ++
       s!"credit cap /s {fmtF (weights.missed*cfg.rate) 6} (forecast only)")
+    let joint := Timer.Revision.combinedFactor R tkn.ermRoundDur tkn.maxLat (drainStep params)
+    let separate := 1 - 1 / (2 * (max 1 R).toFloat) + 2 * tkn.maxLat / tkn.ermRoundDur
+    unless joint.isFinite && 0 ≤ joint && joint ≤ separate + 1e-8 * (1+separate) do
+      throw (IO.userError "Joint delay review exceeded the separate ambiguity and feedback limits")
+    IO.println (s!"{label} review limits per speaker-second per exposure " ++
+      s!"joint {fmtF (weights.missed*cfg.rate*joint) 6} separate {fmtF (weights.missed*cfg.rate*separate) 6} " ++
+      s!"joint factor {fmtF joint 9} separate factor {fmtF separate 9} (continuation error open)")
     for width in [0,gateSpan params] do
       let (slope,fee) := switchPrices cfg params width
       let recurring := switchRate cfg params width

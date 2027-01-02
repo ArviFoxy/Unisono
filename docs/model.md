@@ -13,6 +13,13 @@ has a local bound for accepted continuous playback. Implementing the
 forecast and establishing a small full-prior gap are open. The Rust
 player described below does not use this correction.
 
+The research sender uses the reported playhead and pace to [price a
+buffer change](theorems.md#acquiring-the-proposed-delay). Lean checks
+the minimum of a two-segment motion plan and bounds the extra forecast
+regret from pricing it with delayed feedback. Whether that plan
+predicts which audio will actually be available is open. The reports
+are internal to the Lean controller. The Rust protocol is unchanged.
+
 ## 1. Clocks
 
 A host reads time from its **raw clock**, an oscillator that no time service
