@@ -6511,6 +6511,18 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       beacon 1 0 == 0 && ProbeGrid.afterBeacons (13 : Float) 3 1 2 == 4)
     "include the persistent log-period, each endpoint and direction, and reserve two waits"
   let pass := ProbeGrid.routePass pi gate 6
+  let base := ProbeGrid.energy cfg test 0 0
+  let slowRate := cfg.rate / fast
+  let cap := test.weights.missed * slowRate / (1 + test.knobs.speedBound)
+  let price := 2 * cap / base
+  let funded := ProbeGrid.pathFunding cfg test 0 price
+  let gross := price * ProbeGrid.pathMoment cfg test 0 pi 6
+  let bill := ProbeGrid.pathBill cfg test 0 pi price gate 6
+  check (0 < base && 0 < cap && close funded cap && funded < price*base &&
+      close (ProbeGrid.pathFunding cfg test 0 (price/4)) (price/4*base) &&
+      close (bill + cap*longRttMass pi gate 6) gross && 0 ≤ bill && bill < gross &&
+      ProbeGrid.pathFunding cfg test 0 0 == 0)
+    "a fully priced path cannot spend more than the slow-clock credit of a first crossing"
   let (os,starts) : Float × Float := hostPauseMoments
   let whole := ProbeGrid.slotExposure cfg test pad os starts
   let ping := ProbeGrid.exposureAt cfg test.tick os starts
@@ -12471,6 +12483,10 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
   let quota := RequestBuffer.quota cfg.rate cfg.capBlock
   let unitCost := p.weights.missed / ((max 1 R).toFloat * (w.stop-w.warm))
   let clock := p.weights.sync * ProbeBand.receiverPart (clockSplit cfg p).1 t.result.sharedClock.1
+  let price := p.weights.sync * ProbeBand.receiverPart (clockSplit cfg p).1 1
+  let overrun := price * t.result.sharedClock.2
+  let slow := cfg.rate / Float.exp maxClockLogRateK
+  unless t.gaps.length == R do throw (IO.userError "Missing speaker in the clock balance")
   let le (x y : Float) := decide (x ≤ y) || agrees x y
   let (a,b,rms) := readingSplit cfg p
   let (allSpread,delay,track) := t.result.readout
@@ -12509,7 +12525,8 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
       let mut unpaid := 0
       let mut checkDemand := 0
       let mut checkFunds := 0.0
-      for g in t.gaps do
+      let mut funded := 0.0
+      for g in t.gaps, j in List.finRange R do
         let a := g.checked.service
         let r := a.receipts
         let paid := r.route.any fun (cut,rtt) => decide (probeCut cut d (pairs+1) i < rtt)
@@ -12540,6 +12557,7 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
         if paid then
           full := full + 1
           heard := heard + g.heardFrames
+          funded := funded + ProbeGrid.pathFunding cfg p j price * g.heardFrames.toFloat / slow
           gainFull := gainFull + max 0 (-net - h)
         else
           unless !r.coveredRoute do throw (IO.userError "Clipping lost a previously paid route")
@@ -12576,6 +12594,18 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
         s!"loose={fmtF loose 6} boundary={fmtF edge 6} " ++
         s!"gainShort={fmtF (unitCost*gainShort) 6} gainFull={fmtF (unitCost*gainFull) 6} " ++
         s!"intervalGain={fmtF (unitCost*intervalGain) 6} width={fmtF width 6} limit={fmtF limit 6}")
+      let spent := funded / ((max 1 R).toFloat * (w.stop-w.warm))
+      let unusedCredit := max 0 (previous - spent)
+      let due := ProbeBand.shortfall service (overrun+spent) credit
+      let spare := ProbeBand.shortfall credit 0 (service+overrun+spent)
+      let loose := unitCost * unpaid.toFloat + max 0 (overrun-unusedCredit)
+      unless [spent,overrun,due,spare].all (fun x => x.isFinite && 0 ≤ x) &&
+          le spent previous && le overrun clock && le due loose &&
+          agrees (due+credit) (spare+service+overrun+spent) do
+        throw (IO.userError "Unfunded propagation or duplicate first-crossing credit")
+      IO.println (s!"PathBalance {label} seed={seed} deadlineMs={fmtF (1000*d) 6} gate={i+1}/{pairs+1} " ++
+        s!"spent={fmtF spent 6} overrun={fmtF overrun 6} due={fmtF due 6} " ++
+        s!"spare={fmtF spare 6} loose={fmtF loose 6}")
       let due := ProbeBand.shortfall service reading credit
       let spare := ProbeBand.shortfall credit 0 (service+reading)
       let loose := unitCost * unpaid.toFloat + max 0 (reading-previous)
@@ -13597,13 +13627,16 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
     if cfg.host r == cfg.sender then 0 else f r
   let slots (r : Fin R) := ProbeGrid.headerSlots cfg p d (transit r)
   let slow := cfg.rate / Float.exp maxClockLogRateK
+  let price := p.weights.sync * ProbeBand.receiverPart (clockSplit cfg p).1 1
+  let gross := price * avg fun r => ProbeGrid.pathMoment cfg p r pi pairs
   let old := avg fun r => Transit.directedLate pi (transit r) (gates.get r) pairs
   let gated := Vector.ofFn fun i : Fin (pairs+1) =>
     let g (r : Fin R) := probeCut (gates.get r).longest d (pairs+1) i.val
     let wire := avg fun r => Transit.directedLate pi (transit r) ((gates.get r).clip (g r)) pairs
     let band := avg fun r => ProbeGrid.pathBand pi (g r) (gates.get r).longest pairs
     let delta := slow * (wire-old)
-    (g,delta,band)
+    let bill := avg fun r => ProbeGrid.pathBill cfg p r pi price ((gates.get r).clip (g r)).longest pairs
+    (g,delta,band,bill)
   for j in [:population.retryLimit+1] do
     let test : ProbeGrid.RetryScreen Float := .limited j none
     let lines := Vector.ofFn fun r =>
@@ -13612,7 +13645,7 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       ProbeGrid.exposureLine p d (z r) (slots r) n 0 test.floor (some b)
     let recentLines := Vector.ofFn fun r => ProbeGrid.recentLine p d (z r) (slots r) test.floor
     for i in List.finRange (pairs+1) do
-      let (g,delta,band) := gated.get i
+      let (g,delta,band,bill) := gated.get i
       let v (r : Fin R) := (d-g r)/(steps+1)^2
       let room (r : Fin R) := ProbeGrid.afterBeacons d (g r) (v r) (v r)
       let drop := avg fun r => ProbeGrid.dropShare cfg p r pi d (g r) (z r) (tilt r)
@@ -13639,7 +13672,8 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       let left := beforeProbes - p.weights.missed*(delta + fast*share)
       let budget := beforeJoint - p.weights.missed*(delta + fast*share)
       let readBudget := beforeReading - p.weights.missed*(delta + fast*share)
-      unless readBudget.isFinite && budget.isFinite && n ≤ moved && [band,drop,queues,oldQueues,newQueues,nic,beacon,delay,linear,quadratic].all
+      unless bill.isFinite && 0 ≤ bill && (bill ≤ gross || agrees bill gross) &&
+          readBudget.isFinite && budget.isFinite && n ≤ moved && [band,drop,queues,oldQueues,newQueues,nic,beacon,delay,linear,quadratic].all
           (fun v => v.isFinite && 0 ≤ v && v ≤ 1) &&
           (queues ≤ oldQueues || agrees queues oldQueues) && (queues ≤ newQueues || agrees queues newQueues) &&
           (delay ≤ linear || agrees delay linear) && (delay ≤ quadratic || agrees delay quadratic) &&
@@ -13659,7 +13693,9 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
         s!"linear {fmtF linear 6} quadratic {fmtF quadratic 6} " ++
         s!"full queues {fmtF oldQueues 6} recent queues {fmtF newQueues 6} attempts {n} " ++
         s!"slots {fmtF (avg fun r => (slots r).toFloat) 3} recent {fmtF (avg fun r => (slots r - moved).toFloat) 3} moved {moved} " ++
-        s!"joint budget {fmtF budget 6} reading budget {fmtF readBudget 6} (full source, service and timing balance open)")
+        s!"joint budget {fmtF budget 6} reading budget {fmtF readBudget 6} " ++
+        s!"path gross {fmtF gross 6} path bill {fmtF bill 6} path budget {fmtF (budget-bill) 6} " ++
+        "(full source, service and timing balance open)")
 
 /-- Illustrative tail parameters for the symbolic ordinary loss bound.
 Balance the three remaining private tails against the MAC allowance,

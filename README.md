@@ -1175,6 +1175,15 @@ service cost, after credit. Using the per-speaker estimates in
 The +4,484 margin above pays part of the clock cost up front.
 Comparing those two numbers alone cannot tell us which bound is
 better. Neither proves savings over silence.
+
+[`PathBalance`](docs/theorems.md#separating-propagation-from-excess-clock-error)
+splits off the propagation part of that receiver charge. At the
+same HiFi setting it reserves **1,297 units/s** for propagation,
+leaving **8,248 units/s** for service and excess clock error after
+credit. The proof caps the credit spent on each distinct frame.
+We still need the long-run rate of the remaining charge to show
+savings over silence. The two budgets cover different costs.
+
 The `ClockBalance` rows with a deadline and cutoff show the outstanding
 charge (`due`) or unused credit (`spare`) for each simulation window.
 On the default grid at 182.857 ms and gate 2/7, the outstanding

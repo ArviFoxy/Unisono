@@ -2971,6 +2971,36 @@ def directionalMoment (a u q mean second offsetSq : K) : K :=
   let quadratic := sMul u (sAdd u (sAdd q q))
   sAdd (sAdd (sAdd (square a) (sMul linear mean)) (sMul quadratic second)) offsetSq
 
+/-- Charge the actual propagation path once. There is no deadline grid
+rounding here. The receiver's remaining error is measured against this
+same path on the frames actually heard. -/
+def pathMoment (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pi : K) (pairs : Nat) : K :=
+  if cfg.host r = cfg.sender then s0 else
+    let e := sExp maxClockLogRateK
+    let a := sMul e (radius cfg p r s0)
+    let u := sDiv (sSub e s1) (sAdd s1 s1)
+    let g := exclusionThreshold p
+    directionalMoment a u (splitDeviationUpper pi pairs) (rttMeanUpper pi pairs)
+      (truncatedRttSqUpper pi g pairs) (staticOffsetSqUpper pi g pairs)
+
+/-- How much of the fixed clock allowance can be funded on a route
+already charged in full for delivery, in cost units per second.
+Each first crossing requires 1/(1+speedBound) commands up to a
+vanishing boundary and lasts at most exp(κ)/rate seconds. -/
+def pathFunding (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (price : K) : K :=
+  let slow := sDiv cfg.rate (sExp maxClockLogRateK)
+  let earned := sDiv p.weights.missed (sAdd s1 p.knobs.speedBound)
+  sMin (sMul price (energy cfg p r s0)) (sMul earned slow)
+
+/-- The path moment covers all routes. On a fully charged route
+transfer only the fixed part to the first crossings, and only once. -/
+def pathBill (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pi price cut : K) (pairs : Nat) : K :=
+  let gross := sMul price (pathMoment cfg p r pi pairs)
+  sSub gross (sMul (pathFunding cfg p r price) (longRttMass pi cut pairs))
+
 /-- The triangle inequality and the conditional first moment both apply to
 the same radius. Keep the smaller charge on each remote speaker. -/
 def directionalEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)

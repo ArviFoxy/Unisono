@@ -9372,6 +9372,103 @@ The wire estimate had already allowed for losing both streams.
 Even a proof of savings would leave open how close the controller
 comes to the best admissible policy.
 
+#### Separating propagation from excess clock error
+
+A long base round trip can make the receiver's clock interval wide
+even when all probes arrive. The two directions share part of that
+delay. [PathBalance](../lean/Unisono/Bellman/PathBalance.lean)
+prices their difference under the full prior, then charges the excess
+only on frames actually heard. This changes the comparison with
+silence and with other policies. It leaves playback and scoring alone.
+
+Write E = exp(maxClockLogRate), s = f/E and C = c.sync × (1 + 1/a).
+For a remote speaker let b be E times its zero-delay clock radius.
+Let t and o be the base round trip and signed midpoint offset, both
+zeroed when the path is excluded by the admission bound. Then
+
+    z = b + (E − 1)t/2 + |o|
+    A = min(C b², c.missed × s / (1 + u))
+    bill = C × pathMoment − A × longRttMass(cut).
+
+For local speakers all three quantities are zero. On a participating
+route, the known travel time common to the two legs cancels from the
+midpoint allowance. The resulting squared path credit is at most z².
+`moment_bound` bounds the expectation of z² using the joint moment
+of round trip and directional split. It needs no deadline rounding.
+`net_charge` then deducts A only on fully charged routes. The kernel
+uses a lower bound on the probability of those routes. The first cap
+in A ensures that the deduction never exceeds the path charge.
+
+On each frame, subtract the path credits of the listeners from the
+joint receiver energy before taking the positive part. This is
+`ProbeGrid.jointExcess`. The new balance replaces Q above with
+
+    overrun = C × accruedFrames(jointExcess / R)
+    spent   = Σ_full Aⱼ × Hⱼ / (s R)
+    Q_path  = overrun + spent.
+
+Why add back `spent`? Each source frame lasts at most 1/s seconds.
+The deduction can therefore cost at most A/s on a heard frame. The
+second cap in A limits this to c.missed / (1 + u). The theorem
+`spent_le` checks the total against the first-crossing credit on
+each prefix. Only unused credit can cover the excess. The simpler
+`cost_le` bound keeps the short-route service term from `loose`
+and replaces its timing term with the positive part of overrun
+minus that unused credit.
+
+[`settledBetween_add_paths_le`, `excess_le_paths` and `controller_add_paths_le`](../lean/Unisono/Bellman/Transit.lean)
+use this same split. The mean bill across speakers is a bounded rate.
+The fixed endpoint allowance for first crossings vanishes after division
+by the horizon. As above, let U_path and V_path be the upper rate of
+expected due and the lower rate of expected spare, now using Q_path.
+A sufficient test for savings is
+
+    U_path < joint budget − mean(bill) + V_path.
+
+The following Float values are in cost units/s. Each row uses the
+largest `path budget` among the same 280 settings and the admission
+allowance for latency and tracking. The gross charge omits the
+deduction. The last column is the joint budget less the bill.
+
+| Profile | Positive budgets | Gross | Bill | Path budget |
+|---|---:|---:|---:|---:|
+| Unit | 194 | 0.32 | 0.23 | 17,059.13 |
+| HiFi | 85 | 1,420.96 | 1,296.73 | 8,247.65 |
+| Live | 111 | 1,073.97 | 895.85 | 7,675.78 |
+| LipSync | 0 | 1,063.93 | 887.76 | −228,618.44 |
+| Monitor | 0 | 2,270.44 | 1,891.90 | −60,811.93 |
+| Video | 0 | 2,040.04 | 1,766.56 | −42,309,915.48 |
+| Smooth | 111 | 1,073.97 | 895.85 | 7,667.63 |
+| Stage | 0 | 2,368.30 | 1,963.59 | −88,826.27 |
+
+The HiFi row uses 160 ms, two proof retries and gate 2/7. The
+124.23 units/s deducted from the fixed charge cannot be counted as
+a reduction in expected loss. The new residual includes the amount
+spent, and a positive budget alone says nothing about its rate.
+The [upper estimates and floor ratios](#which-probes-cover-playback)
+are unchanged. All eight upper estimates remain coarse finiteness bounds.
+
+**What the outstanding charge measures.** For example, run
+
+```sh
+lean/.lake/build/bin/unified-eval --proof-prior --profile HiFi --runs 1 \
+  --seed 13 --net-tilt 3 --warm 40 --history 0 --seconds 12 --drain 3 --windows
+```
+
+This deliberately stressed draw had zero misses and a measured total
+loss of 1,396.97 units/s. At 160 ms and gate 2/7, `ClockBalance` showed
+93,652.04 units/s due. In `PathBalance`, the excess clock charge of
+99,684.38 and the transfer of 420.67 used all 47,979.93 units/s of
+credit and left **52,125.12 units/s due**. The fixed path bill is
+accounted for separately under the prior. Even the smaller outstanding
+charge exceeds the entire measured loss on this draw.
+
+Conversely, seed 0 with `--net-tilt 0 --warm 0` had zero due while
+6.13% of its output slots were silent. The credit counts first
+crossings, including frames resolved in the drain. Read `Playback`
+and `OutputGaps` for actual quality. These are individual windows,
+before importance weighting. Neither estimates the long-run rate.
+
 #### Paying for timing from receiver estimates
 
 The previous test charges the latency guard and the target extremes
