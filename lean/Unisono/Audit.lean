@@ -115,6 +115,62 @@ private def clockRecoveryChecks : Array Name := #[
     ``Unisono.Solutions.Tight.Bellman.ClockRecovery.rate_le_propagation,
     ``Unisono.Solutions.Tight.Bellman.ClockRecovery.excess_le]
 
+private def inventoryPopulationChecks : Array Name := #[
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.policy_inventory,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.floor_le,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.floor_mono,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.floor_eq,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.floor_le_value,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.old_le_combined,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.combined_le,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.combined_mono,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.receiver_relief,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.receiver_charges_eq,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.receiver_inventory,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.inventoryMisses_bounds,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.inventoryCost_bounds,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.inventory_rate_eq,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.charges_le_misses,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.receiver_saved_le,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.receiver_saved_le_charges,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.service_le_recoverable,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.price_le_recovery,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.between_le_recovery,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.excess_le_recovery,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.continuation_bounds,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.continuation_mono,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.between_and_remaining,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.suffix_le_continuation,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.excess_le_continuation,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.suffix_le,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.excess_le_cut]
+
+private def inventoryPathChecks : Array Name := #[
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.threshold_iff,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.advanceCharge_le,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.minimum_step,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.wait_eq,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.play_eq,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.price_step,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.committed_mono,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.committed_end,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.committed_eq,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.advance_step,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.advanceCommitted_mono,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.advanceCommitted_end,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.relief_zero,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.charge_sum,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.pressure_bounds,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.movement_bounds,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.increment_play,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.rounding_budget,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.continuous_movement,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.movement_le,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.receiver_movement_le,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.expectedMovement_le,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.receiver_belief_le,
+    ``Unisono.Solutions.Tight.Bellman.BufferValue.advanceCommitted_eq]
+
 set_option maxHeartbeats 0 in
 run_cmd do
   let env ← getEnv
@@ -174,7 +230,7 @@ run_cmd do
     ``Unisono.Spec.UnifiedWorld.channelStormRaw,
     ``Unisono.Spec.UnifiedWorld.macHolPausedRaw,
     ``Unisono.Spec.UnifiedWorld.devBiasEpRaw]
-  let parametric := physicalInputs ++ clockRecoveryChecks ++ #[
+  let parametric := physicalInputs ++ clockRecoveryChecks ++ inventoryPopulationChecks ++ #[
     ``Unisono.Spec.UnifiedWorld.unifiedWorld,
     ``Unisono.Spec.UnifiedWorld.PathSample.devStartTime,
     ``Unisono.Spec.UnifiedWorld.PathSample.baseRtt_self,
@@ -1300,22 +1356,6 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Buffer.callback_le,
     ``Unisono.Solutions.Tight.Bellman.Buffer.reserve_le,
     ``Unisono.Solutions.Tight.Bellman.Buffer.floorPrice_le,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.floor_le,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.floor_mono,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.floor_eq,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.floor_le_value,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.old_le_combined,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.combined_le,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.combined_mono,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.receiver_relief,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.receiver_saved_le,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.continuation_bounds,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.continuation_mono,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.between_and_remaining,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.suffix_le_continuation,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.excess_le_continuation,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.suffix_le,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.excess_le_cut,
     ``Unisono.Solutions.Tight.Bellman.Timer.charge_le_reserve,
     ``Unisono.Solutions.Tight.Bellman.Timer.charge_le_committed,
     ``Unisono.Solutions.Tight.Bellman.Timer.parts_loss,
@@ -2343,7 +2383,7 @@ run_cmd do
       if let some literal := body.find? physicalLiteral then
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
-  let anchors := parametric ++ #[
+  let anchors := parametric ++ inventoryPathChecks ++ #[
     ``Unisono.Solutions.Tight.route_moment_shift,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.tailSaving,
     -- The review window depends only on the timer duration and hardware.
@@ -2499,15 +2539,6 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.advanceRelief,
     ``Unisono.Solutions.Tight.Bellman.BufferLimit.prependAdvance,
     ``Unisono.Solutions.Tight.Bellman.BufferLimit.price,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.price_step,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.committed_mono,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.committed_end,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.committed_eq,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.advance_step,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.advanceCommitted_mono,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.advanceCommitted_end,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.relief_zero,
-    ``Unisono.Solutions.Tight.Bellman.BufferValue.advanceCommitted_eq,
     ``Unisono.Solutions.Tight.Bellman.Buffer.preload_lt,
     ``Unisono.Solutions.Tight.Bellman.Buffer.paceScan_le,
     ``Unisono.Solutions.Tight.Bellman.Buffer.forwardScan_le,

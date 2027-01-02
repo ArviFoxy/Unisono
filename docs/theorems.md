@@ -2898,7 +2898,146 @@ against every admissible competitor under the full prior. The policy
 minimization and long-run expectation remain unresolved. The receiver
 never observes future deadlines.
 
+##### What does advancing the playhead cost?
+
+Use the same [backward scan](../lean/Unisono/Bellman/BufferValue.lean)
+at a speaker's output slot. Write C for the number of source frames
+captured at the cut, d for the incoming position, and B = C − d.
+This measures how far playback trails capture. Some of those frames
+can still be in transit. When the scan returns a finite limit L and
+F compulsory mutes, **any** continuation with at most F + m future
+misses must satisfy
+
+    B + D m > C − L.
+
+`policy_inventory` uses the general scan, its incoming position and
+D = 1 + s, where s = 1 − u. It applies almost surely under the full
+prior for each admissible coded policy, at every cut. The underlying
+path inequality uses only the physical constraints. Information alone
+cannot make a frame arrive earlier. `receiver_inventory` uses the
+forward scan, its next due position and D = s. The distinction matters
+after a mute. Equality costs at least one more miss. No finite L means
+this test imposes no extra requirement. Satisfying it does not supply
+the missing packets, prove the cache holds them, or guarantee that
+the timing checks will pass.
+
+For the forward scan, let V be the future miss price. Its change over
+one decision gives an accounting identity. `minimum_step`, `wait_eq`
+and `play_eq` establish the three cases.
+
+* Playing at the minimum due position spends no additional inventory
+  if the physical deadline allows it.
+* A mute costs one miss. Its extra charge is zero if the deadline
+  calculation already required a miss. Otherwise the charge is one.
+* Playing at y above d costs any actual skips plus the increase from
+  V(d + s) to V(y + s) for the next slot. The increase can be positive
+  even on a slot that sounds fine.
+
+`receiver_charges_eq` sums this identity through all subsequent plays,
+gaps and restarts. The native evaluator checks it at **each slot**
+of a forward suffix. On the controller at `0be7099`, run
+
+```sh
+lean/.lake/build/bin/unified-eval --proof-prior --profile HiFi --seed 0 \
+  --runs 1 --warm 40 --history 0 --seconds 12 --drain 3 --windows --trace-levels
+```
+
+The `BufferSpend` rows at `cut=window` give counts over the next 12 s.
+
+| Speaker | Committed | Wait | Advance | Skipped | Total misses |
+|---|---:|---:|---:|---:|---:|
+| 0 | 31,912 | 28,714 | 91 | 50 | 60,767 |
+| 1 | 3,479 | 12,947 | 90 | 13 | 16,529 |
+| Both | 35,391 | 41,661 | 181 | 63 | 77,296 |
+
+Of the 77,233 silent outputs, 76,714 lacked delivered audio at the
+positions tried and 519 failed timing. Thus at least 41,142 of the
+41,661 charged waits coincided with missing audio. `SlotChoice.saveMute`
+was zero on both speakers. The 41,661 waits are **not** an estimate
+of savings from changing the last action. They include occasions when
+the relaxed deadline allowed progress but the receiver had no usable
+choice. Earlier transmission and inventory decisions affect these waits.
+The [world diagnostics](unified-world-audit.md#what-service-does-the-prior-imply)
+explain why a median packet delay alone misses the risk.
+
+The split also changes with the draw. Across seeds 0–7 the HiFi totals
+were 37,938 committed, 41,664 waits, 667 advances and 63 skips. Seed 0
+alone contributed 41,661 of those waits. On seed 2, advancing committed
+291 of the 459 misses. On seed 69, a separate example with a long
+directed outage, the receiver already owed 28,580 of its 30,265 misses
+at the cut. These examples cannot establish a population ranking of
+control errors.
+
+##### Which forecast can change the pace decision?
+
+Relax the forward price to H(d) = F + max(0, (d − L)/s), using just F
+when there is no finite limit. Use the same horizon throughout and
+define each increment as actual misses plus the change in H.
+`rounding_budget` bounds the sum of increments minus the integer
+action charges between zero and **one miss per speaker**. Reinitializing
+at every request would lose this property. `inventoryCost_bounds` keeps
+the integer commitment at the cut, uses fractional increments thereafter
+and retains actual timing and roughness. The excess over the exact
+objective is at most the price of one miss after averaging speakers.
+`inventory_rate_eq` proves equality of the two long-run rates under
+`unifiedMeasure`, for any choice of cut per horizon.
+
+On a play, the inventory term is H(y + s) − H(d + s) for the next
+slot. `continuous_movement` bounds it by 2u/s for an accepted continuous
+step. Denote the forecast of the next finite L by ν. Its missing mass
+is the probability of no finite limit. The marginal price in misses
+per frame is p/s with p = ν{L < y + s}, using the left derivative
+at an atom. `expectedMovement_le` proves the supporting inequality
+without a density or a moment assumption on L.
+
+Let g be the receiver's regulation gain, κ the positive scale of
+the quadratic stage cost and M the price of a miss. Completing the
+square gives the position correction in frames
+
+    b = (1 − g) M p / (2 κ gainE(g) s).
+
+`receiver_belief_le` compares the implemented accepted step with
+any fixed change of pace satisfying both limits. For the nominal
+quadratic continuation plus expected inventory consumption, its extra
+cost is at most
+
+    κ [gainE(g) (issuedTarget − (desired − b))]² / (1 − g).
+
+The probability is evaluated at the **issued position**, so obtaining
+zero residual involves a self-consistent decision. Against a better
+informed action z, `receiver_movement_le` keeps the signed term
+M (1{L < y + s} − p) (y − z) / s on the same draw. One cannot assume
+its expectation vanishes. These are local statements for 0 < g < 1.
+The live controller does not yet estimate this distribution or use
+the correction. A rejected play, a restart and the gap between the
+quadratic continuation and the actual five-term objective remain
+separate issues.
+
+##### How do these charges enter the Bellman comparison?
+
+`receiver_saved_le_charges` bounds how many misses an alternative
+sharing the prefix can save by the sum of action charges plus its
+own rewind allowance. The allowance cannot reduce the price below
+the general physical floor. `price_le_recovery` adds the implemented
+timing and roughness costs and subtracts the competitor's corresponding
+costs before taking a positive part and clipping on each draw. The
+bound needs no independence between delivery, clocks and actions.
+
+`between_le_recovery` bounds `betweenLoss(b) + remainingLoss(b+1)`
+by the supremum of these expected recoveries over policies agreeing
+through the sender action at b. The policy is chosen outside the
+expectation. `excess_le_recovery` uses this sum once per horizon,
+retaining the initial restriction, preceding decisions, sender action
+and overflow. The expected recoveries still need numerical bounds.
+The [eight-profile evaluation](#which-probes-cover-playback) is
+unchanged. Its upper bounds remain coarse finiteness bounds for every
+weight profile. No simulated oracle or certified positive savings
+region is available from this calculation.
+
 ##### Checking the commitment on replays
+
+The following tables retain the earlier receiver revision for
+comparison with the [original runs](#playback-opportunities-on-the-warmed-hifi-draws).
 
 The evaluator prints `BufferCut` with `--windows`. Add `--trace-levels`
 to see the timer and the latest block it knew. The row for a block

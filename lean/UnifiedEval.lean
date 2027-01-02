@@ -218,10 +218,12 @@ private def queueFinishes (m : Mesh) (sw : Jumps Nat) (seed : Rng)
       let (work,r') := r.nextExp (match phase with | .first => p.first | .second => p.second)
       (some (max t prev + work), r')
 
+private def backlog (finish : Jumps Float) : Field :=
+  .path (fun t => max 0 (finish.get t - t))
+
 def queue (m : Mesh) (sw : Jumps Nat) (seed : Rng)
     (params : Float → Cox.Regime Float) (load : Float → Float) : Field :=
-  let finish := queueFinishes m sw seed params load
-  .path (fun t => max 0 (finish.get t - t))
+  backlog (queueFinishes m sw seed params load)
 
 private def oscillatorSkew (seed : Rng) : Float := skewScaleK (seed.g 0) * seed.g 1
 
@@ -398,18 +400,19 @@ structure Channel where
   sw : Jumps Nat
   storm : Field
   gp : Field
+  finishes : Jumps Float
 
 def channelPath (m : Mesh) (seed : Rng) : Channel :=
   let xi := seed.g 0
   let sw := regimes m (seed.split 1) (swRateChannelK (seed.g 2))
   let p := sampledParams sw (seed.split 3) ChannelDraw.count
   let gp := ou m (seed.split 4) (scaleDrawK population.channelModulationTime (seed.g 5))
-  let storm := queue m sw (seed.split 6) (fun t =>
+  let storm := queueFinishes m sw (seed.split 6) (fun t =>
     ⟨population.channelLoadCap, channelStormWeightK xi (p t ChannelDraw.mixture),
       channelStormMean1K xi (p t ChannelDraw.firstDuration),
       channelStormMean2K xi (p t ChannelDraw.secondDuration)⟩)
     (fun t => channelStormLoadK xi (p t ChannelDraw.load) (p t ChannelDraw.modulation) (gp t))
-  ⟨sw,storm,gp⟩
+  ⟨sw,backlog storm,gp,storm⟩
 
 /-- Evaluator-only coordinates. Keep the realized delay separate from
 the probability averaged over the uniform and exponential packet draws. -/
@@ -436,6 +439,7 @@ structure LinkPath where
   /-- Offline queue check at an unpaused sender's capture callback. -/
   busyAtSender : Float → Bool
   stallAtRelease : Float → Bool
+  outageFinishes : Jumps Float
 
 private structure Propagation where
   rtt : Float
@@ -481,10 +485,11 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     ⟨population.linkLoadCap, linkPauseWeightK (p t LinkDraw.pauseMix),
       linkPauseMean1K wn (p t LinkDraw.pauseFirst), linkPauseMean2K wn (p t LinkDraw.pauseSecond)⟩)
     (fun t => load t false)
-  let outage := queue m sw (seed.split 5) (fun t =>
+  let outageFinishes := queueFinishes m sw (seed.split 5) (fun t =>
     ⟨population.linkLoadCap, outageWeightK wn (p t LinkDraw.outageMix),
       outageMean1K wn (p t LinkDraw.outageFirst), outageMean2K wn (p t LinkDraw.outageSecond)⟩)
     (fun t => load t true)
+  let outage := backlog outageFinishes
   let loss := queue m sw (seed.split 6) (fun t =>
     ⟨population.lossLoadCap, stormLossWeightK (p t LinkDraw.lossMix),
       stormLossMean1K (p t LinkDraw.lossFirst), stormLossMean2K (p t LinkDraw.lossSecond)⟩)
@@ -551,7 +556,7 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     max (bound 0) (bound m.steps)
   -- At the sender, channel time equals release from the host queue.
   let busyAtSender t := pause t > 0 || outage t > 0 || src.storm t > 0 || ch.storm t > 0
-  ⟨sw,base,earliest,reach,busyAtSender,fun t => decide (0 < hol t)⟩
+  ⟨sw,base,earliest,reach,busyAtSender,(fun t => decide (0 < hol t)),outageFinishes⟩
 
 /-- Device timeline with a linear interpolant per hardware block. -/
 structure Timeline where
@@ -1154,6 +1159,7 @@ structure Sample (H R : Nat) where
   switches : Nat
   maxNet : Float
   weight : Float
+  channelFinishes : Jumps Float
 
 /-- The channel is timed at the sender. Only distinct hosts have a propagation path. -/
 def Sample.channelBase (world : Sample H R) (h sender : Fin H) : Float :=
@@ -1264,7 +1270,7 @@ def sampleWorld (cfg : AlgConfig (Fin H) R Float) (w : Window) (history : Float)
     maxNet := max maxNet hosts[i].net
     for j in List.finRange H do
       if let some l := links[i][j] then switches := switches + changes l.sw w
-  return ⟨hosts,links,cap,outs,targetPath p,switches,maxNet,weight⟩
+  return ⟨hosts,links,cap,outs,targetPath p,switches,maxNet,weight,ch.finishes⟩
 
 /-- Lower bound on playback of a block. The request and the first output
 are both monotone. Stop at the horizon even when a long pause is in flight. -/
@@ -1764,6 +1770,10 @@ structure BufferCut where
   shortage : Nat
   advancePrice : Nat
   reliefFrames : Float
+  forward : Bool
+  waits : Nat
+  advances : Nat
+  skipped : Nat
   deriving Inhabited
 
 structure PaceAudit where
@@ -1773,6 +1783,22 @@ structure PaceAudit where
   cuts : List BufferCut := []
   deriving Inhabited
 
+/-- Only record blocks whose deadline outlasts all earlier ones.
+The smallest unavailable boundary governs even with reordering. -/
+private def deadlineEnds (d : Device) (times : FloatArray) (bs la stop : Nat) :
+    List (Nat × Nat) := Id.run do
+  let mut ends : List (Nat × Nat) := []
+  for b in [(la-1)/bs+1:times.size] do
+    let last := min stop (d.line.before times[b]!)
+    if (ends.head?.map Prod.fst).getD 0 < last then ends := (last,lookaheadStart bs la b) :: ends
+  return ends
+
+private def deadlineAt (ends : List (Nat × Nat)) (k : Nat) :
+    List (Nat × Nat) × Option Nat := Id.run do
+  let mut rest := ends
+  while rest.tail.head?.any (fun x => k < x.1) do rest := rest.tail
+  return (rest,(rest.head?.filter (fun x => k < x.1)).map Prod.snd)
+
 /-- Evaluate the price of continuing from each committed prefix. The
 backward limit uses only physical deadlines. The separate playback
 cursor and suffix score check the one-step inequality on every slot.
@@ -1781,17 +1807,17 @@ private def auditBufferCuts (d : Device) (times ys : FloatArray) (bs la stop : N
     (s : Float) (cuts : List (String × Nat)) (total : Nat) : Except String (List BufferCut) := do
   let first := times[(la-1)/bs]?.getD 0
   let closed := fun k => outputForced (d.line.time k) d.callbacks[k/d.line.block]!.atT first
-  -- Only record blocks whose deadline outlasts all earlier ones.
-  let mut ends : List (Nat × Nat) := []
-  for b in [(la-1)/bs+1:times.size] do
-    let last := min stop (d.line.before times[b]!)
-    if (ends.head?.map Prod.fst).getD 0 < last then ends := (last,lookaheadStart bs la b) :: ends
+  let mut ends := deadlineEnds d times bs la stop
   let mut pending := cuts.mergeSort fun a b => b.2 ≤ a.2
   let mut rows := []
   let mut q : BufferLimit Float := {}
   let mut advancing : BufferLimit Float := {}
   let mut nextPrice := 0
   let mut reliefFrames := 0
+  let mut forward := decide (0 < s)
+  let mut waits := 0
+  let mut advances := 0
+  let mut skipped := 0
   let mut after := 0
   let mut actual := 0
   let mut j := stop
@@ -1803,8 +1829,8 @@ private def auditBufferCuts (d : Device) (times ys : FloatArray) (bs la stop : N
     let incoming := if 0 < j && j == k then last+s else last
     let missed := if ys[k]! < 0 then 1 else if j == 0 then 0 else extraMissed last ys[k]! (k-j)
     actual := actual + missed
-    while ends.tail.head?.any (fun x => k < x.1) do ends := ends.tail
-    let edge := (ends.head?.filter (fun x => k < x.1)).map Prod.snd
+    let (rest,edge) := deadlineAt ends k
+    ends := rest
     q := q.prepend s (closed k) (k == 0 || closed (k-1)) edge
     let price := q.price s incoming
     unless price ≤ missed + after && price ≤ actual && q.limit.all Float.isFinite do
@@ -1814,8 +1840,18 @@ private def auditBufferCuts (d : Device) (times ys : FloatArray) (bs la stop : N
     let out := if ys[k]! < 0 then none else some ys[k]!
     let relief := advanceRelief s prev out missed
     reliefFrames := reliefFrames + relief
+    let due := advanceDue s prev
+    if out.any (· < due) then forward := false
+    if forward then
+      match out with
+      | none => waits := waits + advancing.waitCharge s due (closed k) edge
+      | some y =>
+        advances := advances + advancing.advanceCharge s due y
+        skipped := skipped + missed
     advancing := advancing.prependAdvance s (closed k) edge relief
-    let advancePrice := if 0 < s then advancing.priceBy s (advanceDue s prev) else advancing.forced
+    let advancePrice := if 0 < s then advancing.priceBy s due else advancing.forced
+    if forward && advancePrice + waits + advances + skipped != actual then
+      throw s!"Forward inventory charges disagree with actual misses at slot {k}"
     unless advancePrice ≤ missed + nextPrice && advancePrice ≤ actual &&
         advancing.limit.all Float.isFinite && reliefFrames.isFinite do
       throw s!"Invalid advance allowance at slot {k}, current={advancePrice}, next={nextPrice}, missed={missed}"
@@ -1824,11 +1860,51 @@ private def auditBufferCuts (d : Device) (times ys : FloatArray) (bs la stop : N
       let some (label,_) := pending.head? | throw "Missing buffer cut"
       let row : BufferCut := {
         label, slot := k, past := total-actual, actual, forced := q.forced,
-        shortage := price - q.forced, advancePrice, reliefFrames }
+        shortage := price - q.forced, advancePrice, reliefFrames, forward, waits, advances, skipped }
       rows := row :: rows
       pending := pending.tail
   unless pending.isEmpty && actual == total do throw "Buffer cut lost a deadline or a missed sample"
   return rows
+
+/-- Invert the two physical deadline tests before seeing any playback.
+The incoming positions can be chosen later, including from a policy
+that uses the entire past. Keep the real predecessor at the cut. -/
+private def inventoryLimits (d : Device) (times : FloatArray) (bs la start stop : Nat)
+    (s : Float) : BufferLimit Float × BufferLimit Float := Id.run do
+  let first := times[(la-1)/bs]?.getD 0
+  let closed := fun k => outputForced (d.line.time k) d.callbacks[k/d.line.block]!.atT first
+  let mut ends := deadlineEnds d times bs la stop
+  let mut any : BufferLimit Float := {}
+  let mut forward : BufferLimit Float := {}
+  for j in [:stop-start] do
+    let k := stop-1-j
+    let (rest,edge) := deadlineAt ends k
+    ends := rest
+    let shut := closed k
+    any := any.prepend s shut (k == 0 || closed (k-1)) edge
+    forward := forward.prependAdvance s shut edge 0
+  return (any,forward)
+
+/-- Exact interval lengths of the sampled workload. Clip busy time and
+longest continuous run to the window, but keep all residual work at
+the left edge and after each arrival, even if it drains later. -/
+private def busyWindow (events : Jumps Float) (w : Window) : Float × Float × Float := Id.run do
+  let mut start := w.warm
+  let mut finish := max start (events.get start)
+  let mut peak := finish-start
+  let mut busy := 0.0
+  let mut longest := 0.0
+  for i in [events.count w.warm:events.vals.size] do
+    let t := events.times[i]!
+    if t ≥ w.stop then break
+    if finish < t then
+      busy := busy + (finish-start)
+      longest := max longest (finish-start)
+      start := t
+    finish := events.vals[i]!
+    peak := max peak (finish-t)
+  let last := min w.stop finish - start
+  return (busy + last, max longest last, peak)
 
 /-- Walk output slots and source deadlines together. Once a block has
 become usable the test can discard it permanently, even if neighboring
@@ -6331,6 +6407,25 @@ private def checkArrivalMisses (check : Bool → String → IO Unit) : IO Unit :
       available.all (·.advancePrice == 0) && rewind.map (·.advancePrice) == [1,0] &&
       rewind.map (·.reliefFrames) == [0.5,0])
     "an advance through a gap cannot borrow the step a different receiver saves by replaying"
+  let (any,adv) := inventoryLimits openLine (floats [0,1,5]) 2 2 3 6 1
+  let later ← IO.ofExcept (auditBufferCuts openLine (floats [0,1,3]) (floats [0,1,2,4,-1,5])
+    2 2 6 1 cuts 2)
+  check (any.threshold 3 == some 1 && adv.threshold 3 == some 1 &&
+      adv.priceBy 1 2 == 1 && adv.priceBy 1 3 == 2 &&
+      bills.all (fun x => x.forward && x.waits + x.advances + x.skipped == 0) &&
+      available.map (·.waits) == [2,1] && later.map (·.skipped) == [1,0] &&
+      rewind.head?.any (fun x => !x.forward))
+    "tight deadlines charge prior advances, slack mutes and skips have separate prices"
+  let spend ← IO.ofExcept (auditBufferCuts openLine (floats [0,1,5]) sound 2 2 6 1 [("first",0)] 2)
+  check (spend.head?.any (fun x => x.advances == 0 && x.advancePrice == 2) &&
+      adv.advanceCharge 1 0 1 == 1 && adv.advanceCharge 1 0 0 == 0 &&
+      adv.waitCharge 1 0 false none == 1 && adv.waitCharge 1 1 false none == 0 &&
+      adv.waitCharge 1 0 true none == 0 && adv.waitCharge 1 0 false (some 0) == 0)
+    "one frame of extra advance spends one miss at equality, a closed slot never wastes slack"
+  let episodes : Jumps Float := ⟨0, floats [0,2,6,8], #[3,4,9,12]⟩
+  check (busyWindow episodes ⟨1,8,0⟩ == (5,3,3) &&
+      busyWindow episodes ⟨4,6,0⟩ == (0,0,0) && busyWindow episodes ⟨1,2,0⟩ == (1,1,2))
+    "overlap, carry-in and drain are counted once and the stop is excluded"
   let held := (BufferLimit.mk 0 (some (3 : Float))).prependAdvance 1 true (some 2) 0
   check (held.priceBy 1 2 == 1 && held.priceBy 1 3 == 2)
     "a forced slot neither advances the position nor waives a step on resumption"
@@ -10993,6 +11088,7 @@ structure Options where
   priceThrough : Option Nat := none
   windows : Bool := false
   limitsOnly : Bool := false
+  worldOnly : Bool := false
   profile : Option String := none
   weights : Option (EvalWeights Float) := none
   scoreAs : Option String := none
@@ -11026,6 +11122,7 @@ private def readWeights (input : String) : Except String (EvalWeights Float) := 
 
 def parseOptions (o : Options) : List String → Except String Options
   | [] => .ok o
+  | "--world-only" :: xs => parseOptions { o with worldOnly := true } xs
   | "--limits-only" :: xs => parseOptions { o with windows := true, limitsOnly := true } xs
   | "--windows" :: xs => parseOptions { o with windows := true } xs
   | "--trace-levels" :: xs => parseOptions { o with traceLevels := true } xs
@@ -11397,13 +11494,122 @@ private def pairedTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
     recoveryBatches := alt.recoveryBatches, recoveryHosts := alt.recoveryHosts,
     extraCommandSeconds := alt.commandSeconds - trial.commandSeconds}
 
+private def sampleExperiment (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
+    (w : Window) (o : Options) (i : Nat) : Sample H R :=
+  let extended := {w with drain := max w.drain (frameDrain cfg params)}
+  sampleWorld cfg extended (o.history.getD o.warm).toFloat ⟨(o.seed+i).toUInt64⟩
+    (o.meshUs.toFloat/1000000) o.bands (AlgScalar.ofInt o.netTilt)
+
+private def delayRanks (name : String) (xs : Array Float) : String :=
+  let sorted := xs.qsort (· < ·)
+  let atRank (p : Nat) := match sorted[(p*xs.size+99)/100-1]? with
+    | none => "NA"
+    | some t => fmtF (1000*t) 6
+  s!"{name}N={xs.size} {name}P50Ms={atRank 50} {name}P95Ms={atRank 95} " ++
+    s!"{name}P99Ms={atRank 99} {name}MaxMs={atRank 100}"
+
+/-- One indexed observation per captured block, followed by an immediate
+echo on receipt. These probes do not run the sender or use its packet
+counter. Include receiver pauses on both legs. A pending exchange is
+neither a loss nor a completed round trip. -/
+private def inspectRoute (cfg : AlgConfig (Fin H) R Float) (world : Sample H R)
+    (r : Fin R) (w : Window) (budget : Float) (seed : Nat) : IO Unit := do
+  let h := cfg.host r
+  let some f := world.links[cfg.sender][h] | throw (IO.userError "Expected a remote speaker")
+  let some b := world.links[h][cfg.sender] | throw (IO.userError "Missing return path")
+  let src := world.hosts[cfg.sender]
+  let dst := world.hosts[h]
+  let split := ((f.base + src.txNic + dst.rxNic) - (b.base + dst.txNic + src.rxNic))/2
+  let (busy,longest,peak) := busyWindow f.outageFinishes w
+  let mut handovers := 0
+  let mut unavailable := 0
+  let mut lost := 0
+  let mut pending := 0
+  let mut onTime := 0
+  let mut echoesLost := 0
+  let mut echoesPending := 0
+  let mut delays := #[]
+  let mut errors := #[]
+  let endT := w.stop + w.drain
+  let line := world.cap.line
+  for j in [w.firstScoredBlock line:line.starts.size-1] do
+    if w.stop ≤ line.starts[j]! then break
+    handovers := handovers + 1
+    if !world.cap.kept cfg.capBuffer j then
+      unavailable := unavailable + 1
+      continue
+    let t := world.cap.callbacks[j]!.atT
+    let deadline := supplyDeadline cfg.rate cfg.capBlock (line.time ((j+1)*cfg.capBlock-1)) budget
+    if endT ≤ deadline then throw (IO.userError "Increase --drain to cover the transit deadline")
+    if endT ≤ t then
+      pending := pending + 1
+      continue
+    let .ok atHost := (f.reach t (world.channelBase cfg.sender cfg.sender) j).outcome | do
+      lost := lost + 1
+      continue
+    let echo := released dst.pauseFinish atHost
+    if endT ≤ echo then
+      pending := pending + 1
+      continue
+    delays := delays.push (echo-t)
+    if echo ≤ deadline then onTime := onTime + 1
+    let .ok returned := (b.reach echo (world.channelBase h cfg.sender) j).outcome | do
+      echoesLost := echoesLost + 1
+      continue
+    let finish := released src.pauseFinish returned
+    if endT ≤ finish then
+      echoesPending := echoesPending + 1
+      continue
+    -- The remote clock reading cancels against its true offset at echo.
+    errors := errors.push (src.clk.read echo - (src.clk.read t + src.clk.read finish)/2).abs
+  unless delays.size + lost + unavailable + pending == handovers &&
+      errors.size + echoesLost + echoesPending == delays.size && onTime ≤ delays.size &&
+      delays.all (fun t => t.isFinite && 0 ≤ t) && errors.all Float.isFinite do
+    throw (IO.userError "Inconsistent route samples")
+  let drift := (dst.clk.read w.stop - dst.clk.read w.warm) - (src.clk.read w.stop - src.clk.read w.warm)
+  IO.println (s!"WorldRoute seed={seed} speaker={r.val} outageMs={fmtF (1000*busy) 6} " ++
+    s!"longestMs={fmtF (1000*longest) 6} peakMs={fmtF (1000*peak) 6} " ++
+    s!"baseBiasMs={fmtF (1000*split) 6} driftPpm={fmtF (1e6*drift/(w.stop-w.warm)) 6} " ++
+    s!"blocks={handovers} unavailable={unavailable} lost={lost} pending={pending} " ++
+    s!"budgetMs={fmtF (1000*budget) 6} onTime={onTime} replyLost={echoesLost} replyPending={echoesPending} " ++
+    delayRanks "delay" delays ++ " " ++ delayRanks "bias" errors)
+
+/-- One physical sample per seed. All speakers and both directions see
+the same event history. Inventory uses actual device slots and the
+earliest possible request, independently of the indexed observations. -/
+private def inspectWorld (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
+    (o : Options) (i : Nat) : IO Unit := do
+  let w : Window := ⟨o.warm.toFloat,(o.warm+o.seconds).toFloat,o.drain.toFloat⟩
+  let world := sampleExperiment cfg params w o i
+  let seed := o.seed+i
+  let (busy,longest,peak) := busyWindow world.channelFinishes w
+  IO.println (s!"WorldQueue seed={seed} maxNet={fmtF world.maxNet 6} switches={world.switches} " ++
+    s!"busyMs={fmtF (1000*busy) 6} longestMs={fmtF (1000*longest) 6} peakMs={fmtF (1000*peak) 6}")
+  let s := 1 - params.knobs.speedBound
+  let frames := world.cap.line.before w.stop
+  let captured := world.cap.line.before w.warm
+  let blocks := (frames + params.lookahead - 1 + cfg.capBlock - 1) / cfg.capBlock
+  let threshold (q : BufferLimit Float) := match q.threshold captured.toFloat with
+    | none => "NA"
+    | some x => fmtF (1000*x/cfg.rate) 9
+  for r in List.finRange R do
+    inspectRoute cfg world r w (o.transit cfg r) seed
+    let d := world.outs[r]
+    let start := if o.warm == 0 then 0 else d.line.before w.warm
+    let stop := d.line.before w.stop
+    let times ← IO.ofExcept (requestBounds world.cap d (world.earliest cfg.sender (cfg.host r)) blocks w.stop)
+    let (any,adv) := inventoryLimits d times cfg.capBlock params.lookahead start stop s
+    unless any.forced == adv.forced && any.forced ≤ stop-start &&
+        any.limit.all Float.isFinite && adv.limit.all Float.isFinite do
+      throw (IO.userError "Inconsistent physical inventory limits")
+    IO.println (s!"WorldBuffer seed={seed} speaker={r.val} slots={stop-start} forced={any.forced} " ++
+      s!"captured={captured} step={fmtF s 12} anyMs={threshold any} forwardMs={threshold adv}")
+
 /-- All replays branch separately from the same world. Verify that
 selecting a different event to log leaves the issued trajectory alone. -/
 @[noinline] def runTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (i : Nat) (diagnose : Option (EvalWeights Float)) : IO Trial := do
-  let extended := {w with drain := max w.drain (frameDrain cfg params)}
-  let world := sampleWorld cfg extended (o.history.getD o.warm).toFloat ⟨(o.seed+i).toUInt64⟩
-    (o.meshUs.toFloat/1000000) o.bands (AlgScalar.ofInt o.netTilt)
+  let world := sampleExperiment cfg params w o i
   let t ← pairedTrial cfg params world w o i diagnose
   let some last := o.priceThrough | return t
   let some (.epoch first) := o.priceRequest | throw (IO.userError "Expected an epoch range")
@@ -13436,6 +13642,10 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
             s!"shortage={row.shortage} maxSavedMisses={saving} " ++
             s!"advancePrice={row.advancePrice} reliefFrames={fmtF row.reliefFrames 9} " ++
             s!"advanceSavedCap={min saving (row.actual - row.advancePrice)}")
+          if row.forward then
+            IO.println (s!"BufferSpend {label} seed={o.seed+i} speaker={r} cut={row.label} " ++
+              s!"committed={row.advancePrice} wait={row.waits} advance={row.advances} " ++
+              s!"skips={row.skipped} future={row.actual}")
       let a := g.checked
       let extra := erasedSkipPrice params.knobs.speedBound 1 * g.erasedPlays.toFloat
       IO.println (s!"PrefixSkips {label} seed={o.seed+i} speaker={r} " ++
@@ -16686,6 +16896,8 @@ def main (args : List String) : IO Unit := do
     IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--jump-refill NUM DEN] [--transit-us N] [--trace-levels] [--price-epoch N | --price-epochs FIRST LAST | --price-rise N | --price-higher N J | --price-admission B R | --price-recovery | --price-recovery-at B] [--windows] [--limits-only] | --self-test"
     IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
     IO.println "--prior FILE --limits-only evaluates timing, static propagation, queue and packet-loss bounds for that law."
+    IO.println "--world-only samples queue intervals, indexed packet exchanges and necessary initial inventory."
+    IO.println "It uses the playback sampler without issuing commands. Use ordinary seeds and no pricing options."
     IO.println "--proof-prior selects the unmeasured historical inputs for replay."
     IO.println "--print-proof-prior prints an editable JSON example. No law is selected by default."
     IO.println "--profile NAME selects one row (default all, paired on identical seeds)."
@@ -16856,6 +17068,20 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "Use --static-tilt with positive --static-runs")
   if o.runs == 0 || o.seconds == 0 || o.meshUs == 0 || o.bands == 0 || o.drain == 0 then
     throw (IO.userError "Use positive runs, seconds, mesh-us, bands and drain")
+  if o.worldOnly then
+    if o.limitsOnly || o.priceRequest.isSome || o.scoreAs.isSome || o.scoreWeights.isSome ||
+        o.profile.isSome || o.weights.isSome || o.traceLevels || o.netTilt != 0 || o.staticRuns != 0 then
+      throw (IO.userError "Use --world-only with ordinary seeds and without playback, pricing or static options")
+    -- Only the observation horizon uses derived parameters. All example
+    -- speakers are remote, so their frame drain is independent of price.
+    let some entry := batch.head? | throw (IO.userError "Missing weights")
+    let params := deriveParams cfg dep.lookahead entry.weights tkn
+    IO.println (if replayReports then "Unmeasured historical replay prior." else "Supplied population.")
+    IO.println (s!"WorldSample seed={o.seed} runs={o.runs} warm={o.warm} history={o.history.getD o.warm} " ++
+      s!"seconds={o.seconds} drain={o.drain} meshUs={o.meshUs} bands={o.bands} rate={cfg.rate} " ++
+      s!"block={cfg.capBlock} lead={cfg.speakerLead 0} lookahead={dep.lookahead}")
+    for i in [:o.runs] do inspectWorld cfg params o i
+    return
   IO.println s!"Controller sync risk multiplier {fmtF tkn.syncRisk 12}"
   IO.println (s!"Hardware rate={dep.rate} blockFrames={cfg.capBlock} " ++
     s!"speakerLeadUs={fmtF (1e6*dep.speakerLead)} lookahead={dep.lookahead}")

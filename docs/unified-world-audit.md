@@ -102,6 +102,108 @@ exponential draw across the switch in units of integrated intensity.
 A short regime inside one mesh interval can generate work. Finite
 history, clock integration, sampling and floating-point error remain.
 
+### What service does the prior imply?
+
+Run the native evaluator without a controller. This command uses the
+historical inputs, which have never been fitted to measurements.
+
+```sh
+tools/lean-build.sh unified-eval
+lean/.lake/build/bin/unified-eval --proof-prior --world-only --seed 0 \
+  --runs 512 --warm 40 --history 0 --seconds 12 --drain 3
+```
+
+Each draw has two remote speakers, 48 kHz audio, 240-frame blocks,
+15 ms request lead, two-frame lookahead and speed tolerance 1/1200.
+The 5 ms mesh and 128 integration steps per oscillator time scale are
+numerical settings.
+These are finite Float simulations. None of these values restricts the
+Lean theorems. Use `--prior FILE` for a different population.
+
+* `WorldQueue` and `WorldRoute` read the sampled queue completion times.
+  Busy time includes carry-in and stops at the end of scoring. The
+  longest run merges overlapping work. Peak residual work includes
+  the part draining after the window. A directed outage blocks delivery.
+  A shared storm affects different links through their own coupling,
+  retry and loss processes. A second of channel work need not stop
+  playback for a second.
+* `WorldRoute` also sends a hypothetical indexed packet at each capture
+  handover and an immediate reply at its release to the receiving host.
+  The packet index is the block number. This does not simulate the
+  algorithm's packet selection, sequencing, bandwidth or retransmissions.
+  Forward delay includes the receiving host's pause. The clock probe
+  compares source time at the echo with the midpoint of source send
+  and return readings. The remote clock cancels in this offset error.
+  The static directional bias includes propagation and the two network
+  interfaces. Relative drift compares host clock increments over 12 s.
+* `WorldBuffer` uses the earliest physical delivery and device request
+  for each block independently of the probes. It reports unavoidable
+  output mutes and the [strict inventory thresholds](theorems.md#what-does-advancing-the-playhead-cost)
+  for the general and forward scans. Inventory is the captured frontier
+  minus the corresponding incoming position at 40 s. This optimistic
+  test allows future transmissions to use every physical opportunity.
+  It cannot establish that a real receiver has the data.
+
+For each quantity take the larger magnitude across speakers within
+each draw, then the nearest-rank quantile across the 512 draws. Packet
+quantiles are taken within each route first. Delay uses completed
+forward probes and midpoint error uses completed exchanges.
+
+| Quantity | Median | 95th percentile | 99th percentile | Largest |
+|---|---:|---:|---:|---:|
+| Longest shared channel busy interval (ms) | 0 | 110.31 | 709.75 | 2,797.64 |
+| Longest directed forward outage (ms) | 0 | 295.60 | 980.71 | 2,694.89 |
+| Median forward delay (ms) | 2.39 | 25.27 | 71.02 | 117.40 |
+| 99th percentile forward delay (ms) | 5.26 | 184.65 | 875.19 | 2,375.60 |
+| Static half-difference of directions (ms) | 0.14 | 4.44 | 11.12 | 37.74 |
+| Absolute relative clock drift (ppm) | 24.16 | 61.35 | 85.08 | 109.22 |
+| 99th percentile absolute midpoint error (ms) | 2.34 | 169.91 | 432.32 | 1,083.21 |
+| General inventory threshold (nominal ms) | 37.54 | 444.54 | 1,613.05 | 2,747.54 |
+| Forward inventory threshold (nominal ms) | 37.56 | 444.54 | 1,613.05 | 2,747.54 |
+
+**Packets and playback answer different questions.** Of 2,457,600
+forward probes, 2,311,426 met the diagnostic deadline, 132,070 arrived
+later and 14,104 were lost. None remained pending. The deadline is the
+last sample's capture time plus one block at the fastest permitted clock
+and the transit budget, which defaults to the 15 ms request lead.
+Use `--transit-us` to change only this diagnostic budget. Three draws
+had no on-time probes on either route. On one of these, seed 92, the
+HiFi replay played with 2,009.51 ms mean latency on played audio.
+All 4,368 misses came from late device callbacks. A proof requiring
+every original packet to meet the probe deadline would miss this service.
+
+Across the full sample, 100,699 of 589,824,301 output slots (0.0171%)
+were compulsory mutes from the callback or first-usable-audio check
+alone. This gives a lower count in simulation. Actual playback can
+lose additional samples.
+The general scan required over 100 ms of inventory on at least one
+speaker in 107 draws, over 500 ms in 24 and over one second in 10.
+In 25 of the 107 draws neither the shared channel nor a forward outage
+queue was busy in the window. Other delays and hardware deadlines also
+matter. Seed 469 had a 2,695 ms directed outage. Seed 0 had a 2,798 ms
+shared busy interval and no forward outage. The two mechanisms require
+different information for forecasting and recovery.
+
+**Implications for the setting.** Even the smallest threshold across
+the 512 two-speaker draws exceeded 20 ms. The example hardware asks for audio
+15 ms ahead and batches 5 ms of capture. Reducing a weight or improving
+clock estimates cannot eliminate that scheduling requirement. A
+lower-latency deployment should supply its actual lead and block sizes.
+The queue load caps guarantee stability under the stated assumptions.
+They impose no hard bound on individual busy intervals. Persistent
+directional bias and transient midpoint errors also have very different
+scales. Repeated observations of the same path can retain the bias.
+Changing a duration or coupling prior to suppress these extremes would
+require a physical justification independent of controller performance.
+
+**Sensitivity to finite simulation.** For seeds 0–127, adding 40 s
+of process history before startup moved the median forward threshold
+from 37.23 to 36.43 ms and its 95th percentile from 452.23 to 323.34 ms.
+This changes the sampled histories and event times. It does not isolate
+an initialization bias. A short simulation is particularly uncertain
+in the tail. These summaries provide neither calibrated frequencies nor
+an infinite-horizon service guarantee.
+
 ### Gaussian values between mesh points
 
 The [stationary Gaussian process](../lean/Unisono/Spec/Processes/StationaryGaussian.lean)

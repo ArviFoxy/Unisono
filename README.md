@@ -225,6 +225,21 @@ can change. To inspect the format and supply your own inputs, use
 "$eval_bin" --prior prior.json --seed 1 --runs 1 --warm 1 --seconds 1 --drain 1
 ```
 
+Use `--world-only` to [inspect the physical assumptions](docs/unified-world-audit.md#what-service-does-the-prior-imply)
+before choosing weights or testing a controller. The same sampler reports
+outage and storm intervals, directed packet delays, the error of midpoint
+clock synchronization and a necessary starting reserve for each speaker.
+
+```sh
+"$eval_bin" --proof-prior --world-only --seed 0 --runs 1 --warm 40 --history 0 --seconds 12 --drain 3
+```
+
+The packet probe uses one original transmission and an immediate echo.
+A lost or late probe need not cause a missed output. A buffer can absorb
+delay and the actual sender can retransmit. `WorldBuffer` uses physical
+deadlines independently of the probe. Its threshold measures captured
+audio ahead of the playhead, including audio still in transit.
+
 The [prior guide and audit](docs/unified-world-audit.md) explain how to
 replace individual assumptions with physical quantile ranges. Supply a
 complete file. With `--limits-only` the evaluator shows the target and
@@ -649,10 +664,18 @@ the receiver actually resumes.
   command can save with the same receiver. An alternative that
   rewinds needs its own calculation. Neither price is a new cost.
 
-On the [HiFi replay with the longest outage](docs/theorems.md#playback-opportunities-on-the-warmed-hifi-draws),
-the 40 s review precedes 77,301 missed samples across both speakers.
-At least 17,691 were already required with arbitrary restarts.
-Keeping the receiver's minimum step raises that estimate to 35,395.
+`BufferSpend` explains [where the remaining misses enter](docs/theorems.md#what-does-advancing-the-playhead-cost).
+For the current receiver, `committed + wait + advance + skips = future`.
+Each slot that stays silent still counts exactly once. A wait can spend
+a miss that a later deadline already required. An advance can make a
+future miss inevitable before the silence occurs. The calculation uses
+future deadlines offline. A controller would need to forecast them.
+
+On the HiFi seed 0 replay, 77,296 misses follow the 40 s scoring boundary
+across both speakers. At least 17,689 were required with arbitrary
+restarts. Keeping the receiver's minimum advance raises that count to
+35,391. Only 181 additional misses were committed by advancing, including
+restarts. Most of the remaining charge came from waiting for audio.
 On [LipSync seed 5](docs/theorems.md#does-a-higher-deadline-improve-playback),
 the same test leaves at most 552 recoverable misses out of 4,830.
 The extra 5.27 ms saved 253 of them. These are finite Float replays.

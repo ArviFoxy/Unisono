@@ -6,6 +6,13 @@ simplifying assumptions, and quantities to monitor during deployment.
 For the current controller and bounds see the [proof guide](theorems.md).
 Times are in seconds.
 
+Lean checks [how much starting inventory is necessary](theorems.md#what-does-advancing-the-playhead-cost)
+at each cut and how decisions above that requirement contribute to
+the implemented Lean receiver's misses. Its [forecast correction](theorems.md#which-forecast-can-change-the-pace-decision)
+has a local bound for accepted continuous playback. Implementing the
+forecast and establishing a small full-prior gap are open. The Rust
+player described below does not use this correction.
+
 ## 1. Clocks
 
 A host reads time from its **raw clock**, an oscillator that no time service

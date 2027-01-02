@@ -268,6 +268,26 @@ def BufferLimit.prependAdvance (q : BufferLimit K) (s : K) (closed : Bool)
     let p := q.prepend s false true edge
     {p with limit := p.limit.map (sAdd · relief)}
 
+/-- Relative to the captured frontier, the inventory must strictly
+exceed this many frames to avoid an additional deadline miss. A
+missing limit imposes no constraint. A negative threshold is slack. -/
+def BufferLimit.threshold (q : BufferLimit K) (captured : K) : Option K :=
+  q.limit.map (sSub captured ·)
+
+/-- In the forward relaxation a mute costs one extra miss precisely
+when the minimum step fits both this slot and every later deadline.
+`q` starts at the next slot. This is an offline diagnostic. -/
+def BufferLimit.waitCharge (q : BufferLimit K) (s due : K) (closed : Bool)
+    (edge : Option Nat) : Nat :=
+  if closed then 0
+  else if edge.all (fun n => AlgScalar.lt due (AlgScalar.ofNat n)) &&
+      q.limit.all (AlgScalar.lt (sAdd due s)) then 1 else 0
+
+/-- Additional misses committed by advancing beyond the minimum
+step at an issued position. Skipped source frames cost extra. -/
+def BufferLimit.advanceCharge (q : BufferLimit K) (s due y : K) : Nat :=
+  q.priceBy s (sAdd y s) - q.priceBy s (sAdd due s)
+
 end Unisono.Solutions.Tight.Bellman
 
 namespace Unisono.Solutions.Tight.Bellman.Higher

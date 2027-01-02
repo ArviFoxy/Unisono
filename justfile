@@ -91,6 +91,8 @@ unified-eval-check:
     tools/lean-build.sh unified-eval
     LEAN_ABORT_ON_PANIC=1 lean/.lake/build/bin/unified-eval --self-test
     LEAN_ABORT_ON_PANIC=1 lean/.lake/build/bin/unified-eval --proof-prior --runs 1 --warm 1 --seconds 1 --drain 1
+    # Check indexed packet exchanges and the physical inventory test without a controller.
+    LEAN_ABORT_ON_PANIC=1 lean/.lake/build/bin/unified-eval --proof-prior --world-only --seed 9 --runs 1 --warm 2 --history 0 --seconds 1 --drain 3
     # The scored prefix includes original packets sent during warm-up.
     LEAN_ABORT_ON_PANIC=1 lean/.lake/build/bin/unified-eval --proof-prior --profile HiFi --seed 9 --runs 1 --warm 2 --history 0 --seconds 1 --drain 3 --windows
 
