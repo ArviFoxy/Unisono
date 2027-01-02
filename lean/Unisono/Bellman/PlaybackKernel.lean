@@ -210,7 +210,8 @@ open Unisono.Spec.UnifiedWorldKernel
 
 /-- Offline lower price of all remaining misses. The limit is a strict
 upper bound on the incoming position for avoiding extra misses beyond
-the forced outputs. No future playback decision enters this state. -/
+the forced outputs. The common calculation uses deadlines alone.
+A specified continuation can also supply its progress shortfalls. -/
 structure BufferLimit (K : Type) where
   forced : Nat := 0
   limit : Option K := none
@@ -230,13 +231,38 @@ def BufferLimit.prepend (q : BufferLimit K) (s : K) (closed priorClosed : Bool)
     | some n, some y => some (sMin (AlgScalar.ofNat n) y)
   ⟨q.forced + closed.toNat, if closed && !priorClosed then bound.map (sAdd · s) else bound⟩
 
-/-- The previous play plus a step if it was adjacent. A preceding
-mute removes that step. A rewind or a gap can save at most 1+s
-frames of progress per missed sample for a general competitor. -/
-def BufferLimit.price (q : BufferLimit K) (s incoming : K) : Nat :=
+/-- Number of misses needed if each can remove at most `step` frames
+of demand. Reaching the boundary exactly already needs a miss. -/
+def BufferLimit.priceBy (q : BufferLimit K) (step incoming : K) : Nat :=
   q.forced + match q.limit with
     | none => 0
-    | some l => paceCount s (sSub incoming l) (some 0)
+    | some l => demandCount step (sSub incoming l) (some 0)
+
+/-- A rewind or a gap can save at most 1+s frames of progress per
+missed sample for a general competitor. -/
+def BufferLimit.price (q : BufferLimit K) (s incoming : K) : Nat :=
+  q.priceBy (sAdd s1 s) incoming
+
+/-- The next position if the receiver advances even across mutes. -/
+def advanceDue (s : K) (prev : Option K) : K :=
+  prev.elim s0 (sAdd · s)
+
+/-- Relax the forward requirement only by the actual shortfall left
+after allowing s frames for each miss already charged at this slot.
+This is zero for the implemented receiver. -/
+def advanceRelief (s : K) (prev out : Option K) (missed : Nat) : K :=
+  match out with
+  | none => s0
+  | some y => sMax s0 (sSub (sSub (advanceDue s prev) y) (sMul s (AlgScalar.ofNat missed)))
+
+/-- A forced slot costs one and leaves the position unchanged. On an
+open slot the relaxation applies only to deadlines at or after this
+slot, so a later replay cannot excuse an earlier shortage. -/
+def BufferLimit.prependAdvance (q : BufferLimit K) (s : K) (closed : Bool)
+    (edge : Option Nat) (relief : K) : BufferLimit K :=
+  if closed then {q with forced := q.forced + 1} else
+    let p := q.prepend s false true edge
+    {p with limit := p.limit.map (sAdd · relief)}
 
 end Unisono.Solutions.Tight.Bellman
 

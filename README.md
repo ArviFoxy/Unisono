@@ -577,8 +577,9 @@ none of these diagnostics, and they add no cost to the objective.
 `BufferCut` asks [how many misses a later decision could still prevent](docs/theorems.md#what-is-still-avoidable-at-a-buffer-decision).
 It uses the playback history up to the cut and the physical delivery
 deadlines through the end of the run. The deadlines are visible only
-to the proof and evaluator. Unlike `PaceReserve`, this test allows
-every admissible continuation after the cut.
+to the proof and evaluator. The first calculation allows every
+admissible continuation after the cut. The second accounts for how
+the receiver actually resumes.
 
 * `origin` starts at the first output, `window` at the scoring window,
   and `blockN` at the handover of the latest block known at a buffer
@@ -588,14 +589,24 @@ every admissible continuation after the cut.
   counts additional misses the incoming position already requires.
   `maxSavedMisses` subtracts both counts from `future`. It is an upper
   bound on possible savings. A policy may be unable to attain it.
+* `advancePrice` counts required future misses when the receiver keeps
+  its minimum step across gaps. It includes `forced`. The implemented
+  receiver keeps this step. For other receivers, `reliefFrames` sums
+  any shortfalls left after charging for repeats and skips. Their
+  individual times enter the price.
+* `advanceSavedCap` subtracts the larger of the two prices from
+  `future`. When relief is zero, this bounds how many misses a new
+  command can save with the same receiver. An alternative that
+  rewinds needs its own calculation. Neither price is a new cost.
 
 On the [HiFi replay with the longest outage](docs/theorems.md#playback-opportunities-on-the-warmed-hifi-draws),
-the calculation already accounts for 16,099 future misses at the
-handover preceding the 10 s review. It accounts for 17,691 at the
-handover preceding the 40 s review. The outage fell between 41 and 43 s.
-These are two views of the same 77,301 misses across both speakers.
-The counts do not add. Predicting this risk from the observations
-available to the sender is a separate problem.
+the 40 s review precedes 77,301 missed samples across both speakers.
+At least 17,691 were already required with arbitrary restarts.
+Keeping the receiver's minimum step raises that estimate to 35,395.
+On [LipSync seed 5](docs/theorems.md#does-a-higher-deadline-improve-playback),
+the same test leaves at most 552 recoverable misses out of 4,830.
+The extra 5.27 ms saved 253 of them. These are finite Float replays.
+Predicting the risk from the sender's observations remains open.
 
 The receiver tests availability and timing on every candidate.
 There is no minimum profitable run length before it can play.

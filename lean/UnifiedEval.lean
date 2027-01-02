@@ -1707,6 +1707,8 @@ structure BufferCut where
   actual : Nat
   forced : Nat
   shortage : Nat
+  advancePrice : Nat
+  reliefFrames : Float
   deriving Inhabited
 
 structure PaceAudit where
@@ -1732,6 +1734,9 @@ private def auditBufferCuts (d : Device) (times ys : FloatArray) (bs la stop : N
   let mut pending := cuts.mergeSort fun a b => b.2 ≤ a.2
   let mut rows := []
   let mut q : BufferLimit Float := {}
+  let mut advancing : BufferLimit Float := {}
+  let mut nextPrice := 0
+  let mut reliefFrames := 0
   let mut after := 0
   let mut actual := 0
   let mut j := stop
@@ -1750,9 +1755,22 @@ private def auditBufferCuts (d : Device) (times ys : FloatArray) (bs la stop : N
     unless price ≤ missed + after && price ≤ actual && q.limit.all Float.isFinite do
       throw s!"Invalid future miss allowance at slot {k}, current={price}, next={after}, missed={missed}"
     after := price
+    let prev := if j == 0 then none else some last
+    let out := if ys[k]! < 0 then none else some ys[k]!
+    let relief := advanceRelief s prev out missed
+    reliefFrames := reliefFrames + relief
+    advancing := advancing.prependAdvance s (closed k) edge relief
+    let advancePrice := if 0 < s then advancing.priceBy s (advanceDue s prev) else advancing.forced
+    unless advancePrice ≤ missed + nextPrice && advancePrice ≤ actual &&
+        advancing.limit.all Float.isFinite && reliefFrames.isFinite do
+      throw s!"Invalid advance allowance at slot {k}, current={advancePrice}, next={nextPrice}, missed={missed}"
+    nextPrice := advancePrice
     while pending.head?.any (fun x => x.2 == k) do
       let some (label,_) := pending.head? | throw "Missing buffer cut"
-      rows := {label,slot := k,past := total-actual,actual,forced := q.forced,shortage := price - q.forced : BufferCut} :: rows
+      let row : BufferCut := {
+        label, slot := k, past := total-actual, actual, forced := q.forced,
+        shortage := price - q.forced, advancePrice, reliefFrames }
+      rows := row :: rows
       pending := pending.tail
   unless pending.isEmpty && actual == total do throw "Buffer cut lost a deadline or a missed sample"
   return rows
@@ -6109,6 +6127,18 @@ private def checkArrivalMisses (check : Bool → String → IO Unit) : IO Unit :
   check (bills.map (·.shortage) == [1,0] && available.all (·.shortage == 0) &&
       (auditBufferCuts openLine (floats [0,1,5]) (floats [0,1,2,3,4,5]) 2 2 6 1 cuts 0).toOption.isNone)
     "committed positions require future misses and reject a zero-cost infeasible continuation"
+  -- A half-frame rewind pays one repeat and releases another half
+  -- frame of demand. It fits two plays below 3 where the live receiver
+  -- has to mute twice. Releasing the same boundary early removes both.
+  let rewind ← IO.ofExcept (auditBufferCuts openLine (floats [0,1,5])
+    (floats [0,1,2,1.5,2.5,4]) 2 2 6 1 cuts 1)
+  check (bills.map (·.advancePrice) == [2,1] && bills.all (·.reliefFrames == 0) &&
+      available.all (·.advancePrice == 0) && rewind.map (·.advancePrice) == [1,0] &&
+      rewind.map (·.reliefFrames) == [0.5,0])
+    "an advance through a gap cannot borrow the step a different receiver saves by replaying"
+  let held := (BufferLimit.mk 0 (some (3 : Float))).prependAdvance 1 true (some 2) 0
+  check (held.priceBy 1 2 == 1 && held.priceBy 1 3 == 2)
+    "a forced slot neither advances the position nor waives a step on resumption"
   let tail := (BufferLimit.mk 0 (none : Option Float)).prepend 1 true true (some 3)
   let pair := tail.prepend 1 true false none
   check (pair.price 1 3 == 2 && pair.price 1 4 == 3 && pair.price 1 6 == 4)
@@ -12845,7 +12875,9 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
           let saving := row.actual - (row.forced + row.shortage)
           IO.println (s!"BufferCut {label} seed={o.seed+i} speaker={r} cut={row.label} slot={row.slot} " ++
             s!"past={row.past} future={row.actual} forced={row.forced} " ++
-            s!"shortage={row.shortage} maxSavedMisses={saving}")
+            s!"shortage={row.shortage} maxSavedMisses={saving} " ++
+            s!"advancePrice={row.advancePrice} reliefFrames={fmtF row.reliefFrames 9} " ++
+            s!"advanceSavedCap={min saving (row.actual - row.advancePrice)}")
       let a := g.checked
       let extra := erasedSkipPrice params.knobs.speedBound 1 * g.erasedPlays.toFloat
       IO.println (s!"PrefixSkips {label} seed={o.seed+i} speaker={r} " ++

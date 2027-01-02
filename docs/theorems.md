@@ -2410,9 +2410,50 @@ For any B ≥ b, `suffix_le` proves
 
 `excess_le_cut` uses this cap once per horizon for any sequence of
 cuts. It retains earlier decisions, the initial restriction on messages
-and overflow beyond the clip. Both [timer comparisons](../lean/Unisono/Bellman/Timer.lean)
-also take the larger of P(b) and the alternative's inventory bound.
-Neither the live receiver nor the forecast sees the physical deadlines.
+and overflow beyond the clip.
+
+##### How much can the receiver recover without replaying audio?
+
+The [implemented receiver](../lean/Unisono/Solutions/Adaptive/UnifiedTightAlgorithm.lean)
+advances by at least s frames between played samples, including after
+a gap. The next due position d is the last play plus s, or zero before
+the first play. Silence holds d fixed. One missed output releases s
+frames of demand. A different receiver can resume earlier or rewind.
+For a play at y with m missed samples already charged on that slot,
+allow it an additional
+
+    r = max(0, d − y − s m)
+
+frames of relief. Set r to zero for silence. `receiver_relief` proves
+that r vanishes for the implemented receiver on every world trajectory.
+`advance_step` uses the actual r for each alternative. On a forced
+slot, increase F by one and keep L′. On an open slot, keep F and set
+L = min(n, L′ − s) + r. This ordering prevents a later rewind from
+paying for a deadline already missed. The price is F plus the least
+nonnegative integer j with d < L + s j. For example, after playing
+position 2 at s = 1 with frame 3 unavailable for two more slots,
+advancing requires two mutes. Playing 1.5 then 2.5 costs one repeat
+and supplies half a frame of relief.
+
+`receiver_saved_le` bounds the reduction in missed samples for every
+continuation sharing the cut. For each speaker take the larger of
+the two committed counts, including past misses in each. Compare
+their weighted average with the alternative's whole-run inventory
+reserve and take the larger value. Add settled timing and roughness
+and clip once per trajectory. `old_le_combined` proves that the result
+dominates the earlier maximum of two prior averages. Both
+[timer comparisons](../lean/Unisono/Bellman/Timer.lean) use this price.
+
+`continuationFloor` minimizes the price over the same feasible
+continuations. It lies between P(b) and the Bellman value.
+`between_and_remaining` applies the bound after the sender acts to
+`betweenLoss` and the following `remainingLoss` together.
+`excess_le_continuation` uses the stronger floor once per horizon
+against every admissible competitor under the full prior. The policy
+minimization and long-run expectation remain unresolved. The receiver
+never observes future deadlines.
+
+##### Checking the commitment on replays
 
 The evaluator prints `BufferCut` with `--windows`. Add `--trace-levels`
 to see the timer and the latest block it knew. The row for a block
@@ -2421,39 +2462,43 @@ uses the handover of that block, which can precede the timer. In a
 the following sums across two speakers. Command times are rounded.
 They label the reviews associated with the preceding handovers.
 
-| Review (s) | Latest block | Issued delay (ms) | Past misses | Future misses | Lower bound on future misses | Maximum removable |
-|---:|---:|---:|---:|---:|---:|---:|
-| 10.01 | 2001 | 922.22 | 69,443 | 77,301 | 16,099 | 61,202 |
-| 20.02 | 4002 | 919.64 | 69,443 | 77,301 | 16,628 | 60,673 |
-| 30.02 | 6003 | 917.05 | 69,443 | 77,301 | 17,149 | 60,152 |
-| 40.03 | 8004 | 914.47 | 69,443 | 77,301 | 17,691 | 59,610 |
-| 50.04 | 10006 | 924.80 | 146,224 | 520 | 0 | 520 |
+The first pair of bounds allows arbitrary restarts. The last pair
+keeps the minimum step through gaps. All counts include both speakers.
 
-All five cuts have zero forced outputs remaining. The lower estimates
-come from the incoming position and the physical deadlines. At the
-40 s window boundary, 17,690 future misses are already required. The
-next reported handover adds one. The earlier `forward` count of 35,574
-uses later playback positions and the implemented receiver's minimum
-advance even after a gap. It cannot be imposed on every alternative
-from the start of the window.
+| Review (s) | Latest block | Delay (ms) | Future misses | Required | Removable at most | Required with advance | Removable with advance at most |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10.01 | 2001 | 922.22 | 77,301 | 16,099 | 61,202 | 32,210 | 45,091 |
+| 20.02 | 4002 | 919.64 | 77,301 | 16,628 | 60,673 | 33,270 | 44,031 |
+| 30.02 | 6003 | 917.05 | 77,301 | 17,149 | 60,152 | 34,312 | 42,989 |
+| 40.03 | 8004 | 914.47 | 77,301 | 17,691 | 59,610 | 35,395 | 41,906 |
+| 50.04 | 10006 | 924.80 | 520 | 0 | 520 | 0 | 520 |
+
+All five cuts have zero compulsory mutes remaining. The positive
+estimates come from the incoming position and the physical deadlines.
+At the 40 s window boundary, the two calculations require 17,690 and
+35,393 future misses. The earlier `PaceReserve.forward` count of
+35,574 uses later playback positions. The new advance calculation
+requires none of those positions for this receiver.
 
 At the **start of scoring** on each of the [64 warmed HiFi draws](#playback-opportunities-on-the-warmed-hifi-draws),
 the same calculation gives the following totals across both speakers.
 The history through 40 s stays fixed. The next 12 s of playback may
 change freely within the constraints of the model.
 
-| Seeds | Actual misses | Forced mutes | Additional misses required by position | At least this many misses remain | At most this many could be saved |
-|---|---:|---:|---:|---:|---:|
-| 0 | 77,301 | 0 | 17,690 | 17,690 | 59,611 |
-| 1–63 | 6,990 | 3,242 | 708 | 3,950 | 3,040 |
-| 0–63 | 84,291 | 3,242 | 18,398 | 21,640 | 62,651 |
+| Seeds | Actual misses | Forced mutes | Required | Removable at most | Required with advance | Removable with advance at most |
+|---|---:|---:|---:|---:|---:|---:|
+| 0 | 77,301 | 0 | 17,690 | 59,611 | 35,393 | 41,908 |
+| 1–63 | 6,990 | 3,242 | 3,950 | 3,040 | 4,656 | 2,334 |
+| 0–63 | 84,291 | 3,242 | 21,640 | 62,651 | 40,049 | 44,242 |
 
 On six draws the forced mutes alone account for every miss. The
 incoming position adds a positive lower bound on four other draws.
-On seed 47 the bound is zero despite 248 misses. The remaining
-53 draws have no misses. Earlier decisions can change the incoming
-position, so the 18,398 additional misses need not be inevitable
-for a policy that starts at the beginning of the run.
+On seed 47 the receiver had audio in its cache for all 248 misses.
+Timing checks rejected 124 outputs per speaker. Both delivery bounds
+are zero. The remaining 53 draws have no misses, so both savings
+ceilings are zero. We reran seeds 0–7 and every additional seed with
+misses for the advance calculation. An earlier decision could change
+the incoming position, so these counts apply only at the given cut.
 
 The Float checks compare each estimate to the actual score and
 check the one-step inequality on every slot, including warm-up.
@@ -3367,6 +3412,14 @@ that difference. The forecasts here rank changes to the command the
 controller already issued. The live controller does not run this
 additional search.
 
+For each of those 21 changes, compare the saved misses with
+`advanceSavedCap` summed over both speakers at the preceding handover.
+The cap decreased for 17 changes and stayed unchanged for four.
+All 21 savings were within the cap. On HiFi seed 7, index 19 saved
+188 samples against a ceiling of 194, down from 806. On LipSync
+seed 0, index 25 saved just 1,049 against a ceiling of 139,901. A
+limit on possible savings alone cannot rank the alternative delays.
+
 On LipSync seed 5, the original requests favored raising the delay
 from 151.533 ms to 156.8 ms. The unavailable-block price fell by
 190.62 per speaker-second in the coming round. Over actual playback in
@@ -3375,6 +3428,32 @@ the 12-second window, misses fell from 4,830 to 4,577, saving only
 loss increased by 35.75. Extra blocks that meet the deadline need
 not rescue a comparable number of output samples. This discrepancy
 remains in the continuation term even with perfect receipt forecasts.
+
+The [commitment calculation](#how-much-can-the-receiver-recover-without-replaying-audio)
+at block 8004 requires 2,138 misses with arbitrary restarts. Keeping
+the receiver's minimum step raises that count to 4,278. At most 552
+of the 4,830 misses could be saved by changing the command then.
+Across two speakers and 12 seconds this allows at most 23 missed
+samples per speaker-second. Even that saving would fall short of the
+observed 46.26 increase in tracking cost. The deadlines used for this
+test are known only in hindsight.
+
+To see how the miss causes change, use the same LipSync seed and
+`--price-higher 4 J` with J equal to 28, 29, 30 and 32.
+
+| Delay (ms) | Audio unavailable | Cached but rejected by timing | Total missed | Loss increase per speaker-second |
+|---:|---:|---:|---:|---:|
+| 151.533 issued | 4,830 | 0 | 4,830 | 0 |
+| 156.8 | 4,577 | 0 | 4,577 | 35.75 |
+| 168.2 | 4,564 | 96 | 4,660 | 118.08 |
+| 180.0 | 3,672 | 1,228 | 4,900 | 265.68 |
+| 204.8 | 2,488 | 3,612 | 6,100 | 660.51 |
+
+The two columns exhaust misses on these runs. At 180 ms the receiver
+had usable audio in its cache for 1,228 silent slots, but no candidate
+passed its timing checks. A count of eligible packets misses this
+effect. Changing the weights can change both the schedule and these
+numbers.
 
 #### Pricing the option to wait
 
