@@ -2383,6 +2383,18 @@ def gatedMoment (pi α b : K) (pairs : Nat) (link : Bool) : K :=
     sMin previous (orderedMoment pi α b pairs link)
   else previous
 
+/-- First moment of the base round trip on routes at or below the cutoff,
+without dividing by their probability. Weighting by RTT shifts the gate
+for both the route draw and the independent log-normal innovation. -/
+def gatedRttMean (pi b : K) (pairs : Nat) : K :=
+  let a := prior.rtt.slope
+  let t := sMul a prior.routeRtt
+  let v := squared prior.rtt.logSd
+  let gate := directionGate (sMul b (sExp (sNeg v))) t
+  let two := sAdd s1 s1
+  let scale := sMul prior.rtt.median (sExp (sDiv (sAdd v (squared t)) two))
+  sMul scale (gatedMoment pi a gate pairs true)
+
 /-- Unnormalized means on paths with round trip at most b. -/
 def amplitude (pi b : K) (pairs : Nat) (link : Bool) (law : Unisono.Spec.Exposure K) : K :=
   let noise := sExp (sDiv (squared law.logSd) (sAdd s1 s1))

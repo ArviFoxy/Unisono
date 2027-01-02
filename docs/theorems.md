@@ -5812,16 +5812,31 @@ playback is impossible, so the entire increment can be removed there.
 
 The squared saving before clock conversion is (2s − u)u. Let S be
 the lower bound from `gatedClockSaving` over **all** paths, using the
-larger of g and the admission limit for exclusion. On routes at or
-below g, u ≤ g/2, so their contribution to S is at most s g P, where
-P bounds the probability of those routes. Removing this contribution
-leaves a lower bound for the long routes, without assuming independent
-directional delays or conditioning on playback.
+larger of g and the admission limit for exclusion. On a route with
+base round trip t ≤ g, u ≤ t/2. Its saving is therefore at most s t.
+Write M(g) for an upper bound on E[t 1{t ≤ g}] under the full prior.
+Subtracting s M(g) from S leaves a lower bound for the long routes,
+without assuming independent directional delays or conditioning on
+playback.
+
+[`Transit.gatedRttMean_bound`](../lean/Unisono/Bellman/TransitMoments.lean)
+uses the same round trip both as the weight and in the cutoff test.
+In the model t = m exp(a X + b Z + d N). The RTT hyperprior supplies
+the scale m, slope a and log standard deviation d. X is the larger
+endpoint score, Z the shared route draw and N the independent RTT
+innovation. The route coefficient b equals a times the route loading.
+Weighting by
+exp(b Z + d N) multiplies the integral by exp((b² + d²)/2) and
+moves the cutoff to g exp(−b² − d²). The existing `gatedMoment`
+then prices exp(a X) at that smaller cutoff, including the order
+of the endpoints. [`shortTrip_bound`](../lean/Unisono/Bellman/ProbePlayback.lean)
+takes the smaller of this estimate and g times the upper probability
+of passing. Neither calculation divides by the probability of passing.
 
 Let T denote the `routeTail` upper bound above g. In m₀ replace the
 static part Δ E² T of the last term by the following expression.
 
-    max(0, Δ T − E² max(0, S − s g P))
+    max(0, Δ T − E² max(0, S − s M(g)))
 
 [`finalCharge_rate`](../lean/Unisono/Bellman/ProbePlayback.lean)
 uses the same static cost at every frame on a given path. Hence the
@@ -5928,26 +5943,31 @@ anchor by 409,968 frames. The best single deadline is
 allowances are 0.61367 and 0.07401. At the 2.143 ms RTT cutoff,
 the two-leg route contribution has a first-moment bound of 0.188 ms
 and a root-second-moment bound of 0.667 ms. Both include the
-probability of passing the cutoff. The sequence of deadlines saves
-16,747.93 units/s relative to the single deadline. Per-speaker timing
-saves another 6.91 units/s. Synchronization still accounts for
-482,444.96 units/s.
+probability of passing the cutoff. At this same cutoff, the upper
+bound on the contribution of short routes to the mean base RTT
+falls from 1.244449 ms to 0.487743 ms. Both estimates bound the
+same prior integral with zero contribution above the cutoff.
 
-The first U column uses `9c8755a`. The second retains the RTT event
-when computing directional variation and uses the ordered endpoint
-scores for route variation and jumps. The receiver and weights are
-unchanged. U and the comparator floor F are in cost units/s. S is
-the lower bound on the cost of silence. The ratios use the second U.
+The chosen sequence now ends at 148.571 ms. It saves 19,336.32
+units/s relative to the single deadline. Per-speaker timing saves
+another 7.21 units/s. Synchronization still accounts for 475,377.81
+units/s. The deadlines belong to the proof. The controller uses
+the same probe and playback rules throughout.
+
+The first U column uses `bbda2aa`. The second uses M(g) on the last
+deadline and reruns the same search over proof parameters.
+U and the comparator floor F are in cost units/s. S is the lower
+bound on the cost of silence. The ratios use the second U.
 
 | Profile | U before | U now | F | U/F | 2U/S |
 |---|---:|---:|---:|---:|---:|
 | Unit | 48,112.21 | 48,112.21 | 0.01566458 | 3,071,401.4 | 2.0057 |
-| HiFi | 487,138.75 | 483,003.33 | 0.2756456 | 1,752,262.3 | 20.1352 |
-| Live | 461,331.38 | 458,983.55 | 31.32914 | 14,650.4 | 19.1339 |
-| LipSync | 711,343.74 | 709,750.05 | 0.5248962 | 1,352,172.2 | 29.5877 |
-| Monitor | 558,548.82 | 557,239.75 | 751.0672 | 741.9 | 23.2299 |
-| Video | 42,314,778.29 | 42,310,892.92 | 3.343772 | 12,653,641.0 | 1,763.8356 |
-| Smooth | 461,339.53 | 458,991.70 | 31.32914 | 14,650.6 | 19.1342 |
+| HiFi | 483,003.33 | 475,935.87 | 0.2756456 | 1,726,622.6 | 19.8406 |
+| Live | 458,983.55 | 455,534.84 | 31.32914 | 14,540.3 | 18.9901 |
+| LipSync | 709,750.05 | 706,127.23 | 0.5248962 | 1,345,270.3 | 29.4367 |
+| Monitor | 557,239.75 | 553,685.57 | 751.0672 | 737.2 | 23.0818 |
+| Video | 42,310,892.92 | 42,281,186.93 | 3.343772 | 12,644,757.1 | 1,762.5972 |
+| Smooth | 458,991.70 | 455,542.98 | 31.32914 | 14,540.5 | 18.9905 |
 | Stage | 355,910.97 | 355,910.97 | 3697.559 | 96.3 | 14.8370 |
 
 For Stage, the playback deadlines do not improve on `timing U`.

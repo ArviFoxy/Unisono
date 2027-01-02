@@ -436,10 +436,12 @@ When the sending host and link queue are clear at transmission,
 within one timer period. The reply and shared channel still use the
 whole attempt. Route variation and base round trip share a random
 draw. Both the probe and packet bounds now keep the round-trip
-cutoff when integrating over that draw. At 48 kHz with the HiFi
-profile this reduces the [Float upper estimate](docs/theorems.md#which-probes-cover-playback)
-from 487,139 to **483,003 cost units/s**. Synchronization accounts
-for 482,445. Silence costs about 48,000 units/s. This remains a
+cutoff when integrating over that draw. The last probe deadline
+also uses the expected round trip contributed by routes below the
+cutoff. At 48 kHz with the HiFi profile this reduces the
+[Float upper estimate](docs/theorems.md#which-probes-cover-playback)
+from 483,003 to **475,936 cost units/s**. Synchronization accounts
+for 475,378. Silence costs about 48,000 units/s. This remains a
 **coarse finiteness bound**. The separate
 [savings calculation](docs/theorems.md#shared-budget-for-a-clock-probe-and-its-reply)
 still needs bounds on foregone playback and excess clock error.

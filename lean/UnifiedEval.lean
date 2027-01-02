@@ -6396,9 +6396,9 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       !close (ProbeGrid.playbackLayer (cap-short) 2 1 0.25 0) expected &&
       !close (first + ProbeGrid.playbackLayer (cap-middle) 2 1 0 0.25) expected)
     "each clock increment pays its own failure risk and the timestamp error is charged only once"
-  let net := ProbeGrid.tailSaving (2:Float) 0.25 0.5 0.75
+  let net := ProbeGrid.tailSaving (2:Float) (0.25 * 0.5) 0.75
   let final := ProbeGrid.finalLayer (4:Float) 2 1 0.75 0.125 0.5 (2-net)
-  check (close net 0.5 && ProbeGrid.tailSaving (2:Float) 0.25 0.5 0.125 == 0 &&
+  check (close net 0.5 && ProbeGrid.tailSaving (2:Float) (0.25 * 0.5) 0.125 == 0 &&
       close final (1 + fast*fast*1.5 + 1.5) &&
       !close final (1 + fast*fast*1.5 + 2 - 0.75) &&
       !close final (1 + fast*fast*3))
@@ -7250,6 +7250,16 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
       close (a.rms.route^2) (12 * linkSq * (3 + Float.exp ((2*tilt)^2/2))))
     "a flat median gate admits half the route moments, including the directional term"
   let shared := {paths with rtt := {population.rtt with slope := 1}, routeRtt := 1}
+  check (letI : WorldPrior Float := shared
+    let v := 1 + shared.rtt.logSd^2
+    let g := b * Float.exp v
+    let scale := b * Float.exp (v/2)
+    let mean := Transit.gatedRttMean pi g 6
+    close mean (scale * Transit.gatedMoment pi 1 b 6 true) &&
+      mean < scale * Transit.gatedMoment pi 1 (g / Float.exp 1) 6 true &&
+      mean < scale * Transit.gatedMoment pi 1 (b * Float.exp 1) 6 true &&
+      ProbeGrid.shortTrip pi g 6 ≤ mean && ProbeGrid.shortTrip pi 0 6 == 0)
+    "both independent log RTT contributions shift the cutoff for the short-route mean"
   check (letI : WorldPrior Float := shared
     let gate := b * Float.exp tilt
     let a := ProbeGrid.delayWindow pi gate 0 6
@@ -11897,6 +11907,12 @@ private def reportPlaybackExposure (cfg : AlgConfig (Fin H) R Float) (p : Derive
       throw (IO.userError "Inconsistent route or mark limit on a probe exchange")
     IO.println (s!"{label} playback route r{r.val} RTT cutoff {fmtF (1000*gate) 4} ms " ++
       s!"two-leg mean {fmtF (1000*a.first.route) 6} ms RMS {fmtF (1000*a.rms.route) 6} ms")
+    let short := ProbeGrid.shortTrip pi gate pairs
+    let oldShort := gate * ProbeGrid.routePass pi gate pairs
+    unless short.isFinite && 0 ≤ short && short ≤ oldShort do
+      throw (IO.userError "Invalid truncated round-trip moment")
+    IO.println (s!"{label} playback short routes r{r.val} RTT moment {fmtF (1000*short) 6} ms " ++
+      s!"cutoff times probability {fmtF (1000*oldShort) 6} ms")
     IO.println (s!"{label} playback jitter r{r.val} marks {fmtF a.arrivals 4}/{fmtF allMarks 4} " ++
       s!"limit {fmtF x 6} delay risk {fmtF price 8} previous at same gate {fmtF full 8}")
     unless agrees (min 1 (line.base + factor*(link+other))) total &&

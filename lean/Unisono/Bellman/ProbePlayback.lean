@@ -423,56 +423,74 @@ private theorem deduction_mem (hs : z ≤ s) (p : U) :
   ⟨le_min (sub_nonneg.mpr hs) (effectiveCredit_nonneg dep _ (sub_nonneg.mpr hs) _ p),
     min_le_left ..⟩
 
-private theorem short_saving (hz : 0 ≤ z) (hs : z ≤ s) (hl : g ≤ limit) (p : U)
-    (hp : baseRtt (extractHyper p.1) dep.sender (dep.host j) ≤ g) :
+/-- Bound the unnormalized first moment on short routes. Both bounds
+apply to the same indicator, including the boundary at the cutoff. -/
+theorem shortTrip_bound {i k : H} (hi : i ≠ k) (hg : 0 < g) (pairs : ℕ) :
+    Transit.Bound (Transit.gate (R := R) i k g)
+      (fun p => baseRtt (extractHyper p.1) i k) (shortTrip Real.pi g pairs) := by
+  have ht := Transit.gatedRttMean_bound (R := R) hi g pairs
+  have hm := route_pass (R := R) hi g pairs
+  let A := {θ : HyperSpace H R | baseRtt (extractHyper θ) i k ≤ g}
+  let short := A.indicator (fun _ => (1 : ℝ≥0∞))
+  have hmeas : Measurable short := measurable_const.indicator hm.measurable
+  have hp : (∫⁻ p : U, short p.1 ∂μ) ≤ ENNReal.ofReal (routePass Real.pi g pairs) := by
+    rw [lintegral_unified_fst hmeas,lintegral_indicator hm.measurable,setLIntegral_one,
+      ← ofReal_measureReal]
+    exact ENNReal.ofReal_le_ofReal hm.bound
+  refine ⟨ht.ms,ht.meas,le_min (mul_nonneg hg.le hm.nonneg) ht.pos,?_⟩
+  change _ ≤ ENNReal.ofReal (min (g * routePass Real.pi g pairs)
+    (Transit.gatedRttMean Real.pi g pairs))
+  rw [ENNReal.ofReal_min,ENNReal.ofReal_mul hg.le]
+  refine le_min (le_trans ?_ (mul_le_mul_right hp _)) ht.avg
+  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine lintegral_mono fun p => ?_
+  by_cases h : p.1 ∈ A
+  · rw [Set.indicator_of_mem (show p ∈ Transit.gate i k g from h),
+      show short p.1 = 1 from Set.indicator_of_mem h _,mul_one]
+    exact ENNReal.ofReal_le_ofReal h
+  rw [Set.indicator_of_notMem (show p ∉ Transit.gate i k g from h)]
+  exact zero_le
+
+private theorem short_saving (hz : 0 ≤ z) (hs : z ≤ s) (p : U)
+    (hp : baseRtt (extractHyper p.1) dep.sender (dep.host j) ≤ limit) :
     let a := routeDeduction dep j s z limit p
-    (s+s-a)*a ≤ s*g := by
+    (s+s-a)*a ≤ s * baseRtt (extractHyper p.1) dep.sender (dep.host j) := by
   intro a
+  let t := baseRtt (extractHyper p.1) dep.sender (dep.host j)
   have ha : 0 ≤ a := (deduction_mem dep j s z limit hs p).1
-  have hb : a ≤ g/2 := by
+  have hb : a ≤ t/2 := by
     refine (min_le_right ..).trans ?_
-    rw [effectiveCredit,ite_eq_right (not_lt.mpr (hp.trans hl))]
+    rw [effectiveCredit,ite_eq_right (not_lt.mpr hp)]
     unfold propagationCredit
     dsimp only
     refine (mul_le_mul_of_nonneg_left (sub_le_self _ (abs_nonneg _)) (Real.exp_pos _).le).trans ?_
-    exact (mul_le_of_le_one_left (div_nonneg (PathSample.baseRtt_nonneg ..) (by norm_num))
-      (Real.exp_le_one_iff.mpr (neg_nonpos.mpr maxClockLogRate_pos.le))).trans
-        (div_le_div_of_nonneg_right hp (by norm_num))
+    exact mul_le_of_le_one_left (div_nonneg (PathSample.baseRtt_nonneg ..) (by norm_num))
+      (Real.exp_le_one_iff.mpr (neg_nonpos.mpr maxClockLogRate_pos.le))
   calc
     _ ≤ (s+s)*a := mul_le_mul_of_nonneg_right (sub_le_self _ ha) ha
-    _ ≤ (s+s)*(g/2) := mul_le_mul_of_nonneg_left hb (add_nonneg (hz.trans hs) (hz.trans hs))
-    _ = _ := by ring
+    _ ≤ (s+s)*(t/2) := mul_le_mul_of_nonneg_left hb (add_nonneg (hz.trans hs) (hz.trans hs))
+    _ = s*t := by ring
 
-/-- The shorter direction can depend on the RTT. Remove an upper
-bound for the entire short-route contribution before using the
-full-prior estimate on the complementary event. -/
+/-- Remove only the part of the propagation credit that could have
+come from the routes at or below the cutoff. -/
 private theorem recovered_integral (hr : dep.host j ≠ dep.sender) (hg : 0 < g)
     (hz : 0 ≤ z) (hs : z ≤ s) (hl : g ≤ limit) (pairs : ℕ) :
-    ENNReal.ofReal (tailSaving s g (routePass Real.pi g pairs)
+    ENNReal.ofReal (tailSaving s (shortTrip Real.pi g pairs)
       (gatedClockSaving Real.pi s z limit pairs)) ≤
         ∫⁻ p, recovered dep j g s z limit p ∂μ := by
-  let A := {θ : HyperSpace H R | baseRtt (extractHyper θ) dep.sender (dep.host j) ≤ g}
-  let short := A.indicator (fun _ => (1 : ℝ≥0∞))
-  have hA := route_pass (R := R) (Ne.symm hr) g pairs
-  have hm : Measurable short := measurable_const.indicator hA.measurable
-  have hp : (∫⁻ p : U, short p.1 ∂μ) ≤ ENNReal.ofReal (routePass Real.pi g pairs) := by
-    rw [lintegral_unified_fst hm,lintegral_indicator hA.measurable,setLIntegral_one,
-      ← ofReal_measureReal]
-    exact ENNReal.ofReal_le_ofReal hA.bound
-  have hn := mul_nonneg (hz.trans hs) hg.le
-  change ENNReal.ofReal (max 0 (_ - s*g*routePass Real.pi g pairs)) ≤ _
-  rw [ENNReal.ofReal_max,ENNReal.ofReal_zero,zero_max,ENNReal.ofReal_sub _
-    (mul_nonneg hn hA.nonneg),tsub_le_iff_right,ENNReal.ofReal_mul hn]
+  have ht := (shortTrip_bound (R := R) g (Ne.symm hr) hg pairs).scale (hz.trans hs)
+  change ENNReal.ofReal (max 0 (_ - s * shortTrip Real.pi g pairs)) ≤ _
+  rw [ENNReal.ofReal_max,ENNReal.ofReal_zero,zero_max,
+    ENNReal.ofReal_sub _ ht.pos,tsub_le_iff_right]
   refine (gatedClockSaving_le dep (dep.host j) hz hs (hg.trans_le hl)
     (fun _ => Ne.symm hr) pairs).trans ?_
-  refine le_trans ?_ (add_le_add le_rfl (mul_le_mul_right hp _))
-  have hb : Measurable fun p : U => ENNReal.ofReal (s*g) * short p.1 :=
-    measurable_const.mul (hm.comp measurable_fst)
-  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,← lintegral_add_right _ hb]
+  refine le_trans ?_ (add_le_add le_rfl ht.avg)
+  rw [← lintegral_add_right _ (ht.meas.ennreal_ofReal.indicator ht.ms)]
   refine lintegral_mono fun p => ?_
-  by_cases h : p.1 ∈ A
-  · rw [show short p.1 = 1 from Set.indicator_of_mem h _,mul_one]
-    exact le_add_left (ENNReal.ofReal_le_ofReal (short_saving dep j g s z limit hz hs hl p h))
+  by_cases h : p ∈ Transit.gate dep.sender (dep.host j) g
+  · rw [Set.indicator_of_mem h]
+    exact le_add_left (ENNReal.ofReal_le_ofReal (short_saving dep j s z limit hz hs p
+      (le_trans h hl)))
   have hc : covered dep j g p := ⟨hr,lt_of_not_ge h⟩
   simp only [recovered,ite_eq_left hc]
   exact le_add_right le_rfl
@@ -500,11 +518,11 @@ private theorem remaining_integral (hr : dep.host j ≠ dep.sender) (hg : 0 < g)
     (hz : 0 ≤ z) (hs : z ≤ s) (hl : g ≤ limit) (pairs : ℕ) :
     (∫⁻ p, unpaidRoute dep j g s z limit p ∂μ) ≤
       ENNReal.ofReal (max 0 (((E*s)^2 - (E*z)^2) * Transit.routeTail Real.pi g pairs -
-        E^2 * tailSaving s g (routePass Real.pi g pairs)
+        E^2 * tailSaving s (shortTrip Real.pi g pairs)
           (gatedClockSaving Real.pi s z limit pairs))) := by
   have hx := sub_nonneg.mpr (pow_le_pow_left₀ (mul_nonneg (Real.exp_pos _).le hz)
     (mul_le_mul_of_nonneg_left hs (Real.exp_pos maxClockLogRate).le) 2)
-  have ht : 0 ≤ tailSaving s g (routePass Real.pi g pairs)
+  have ht : 0 ≤ tailSaving s (shortTrip Real.pi g pairs)
       (gatedClockSaving Real.pi s z limit pairs) := le_max_left ..
   rw [ENNReal.ofReal_max,ENNReal.ofReal_zero,zero_max,
     ENNReal.ofReal_sub _ (mul_nonneg (sq_nonneg _) ht),

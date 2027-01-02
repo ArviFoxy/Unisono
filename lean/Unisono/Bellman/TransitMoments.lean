@@ -783,6 +783,54 @@ private theorem route_score (hij : i ≠ j) (α t B : ℝ) (pairs : ℕ) :
   rw [ENNReal.ofReal_min]
   exact le_min old.avg cut.avg
 
+/-- Weight the cutoff event by the round trip itself. Integrate out the
+base RTT innovation first and then the common route coordinate. Both
+tilts move the cutoff before integrating the two endpoint scores. -/
+theorem gatedRttMean_bound (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+    Bound (gate (R := R) i j B) (fun p => baseRtt (extractHyper p.1) i j)
+      (gatedRttMean Real.pi B pairs) := by
+  let z := Processes.pairOf i j hij
+  let a := pop.rtt.slope
+  let t := a * pop.routeRtt
+  let u := pop.rtt.logSd
+  let g := B * Real.exp (-(u*u))
+  let T := fun θ : HyperSpace H R => baseRtt (extractHyper θ) i j
+  let Q := fun θ : HyperSpace H R => pop.rtt.median *
+    (Real.exp (a * xiPairNet (extractHyper θ) i j) * Real.exp (t * θ (.xiPairRoute z)))
+  have hp : 0 < pop.rtt.median := support.positive _ (by simp [WorldPrior.positiveInputs])
+  have hQ : QueueModulation.Reads {HyperCoord.pairBaseRttG z}ᶜ Q := by
+    refine ⟨by have hm := pair_meas (R := R) i j; unfold Q; fun_prop, fun θ θ' he => ?_⟩
+    simp only [Q,xiPairNet,xiNet,extractHyper,extractHyperCoord,id_eq]
+    rw [he .xiGlobalNet (by simp), he (.xiHostNet i) (by simp),
+      he (.xiHostNet j) (by simp), he (.xiPairRoute z) (by simp)]
+  have hT (θ : HyperSpace H R) : T θ = Q θ * Real.exp (u * θ (.pairBaseRttG z)) := by
+    simp only [T,baseRtt,dite_eq_right hij,logNorm,Q,z,u,t,a,mul_add,Real.exp_add,
+      Real.exp_log hp,← mul_assoc]
+    rfl
+  have hQQ : QueueModulation.Reads {HyperCoord.pairBaseRttG z}ᶜ (fun θ => (Q θ,Q θ)) :=
+    ⟨hQ.meas.prodMk hQ.meas, fun θ θ' he => by rw [hQ.agree θ θ' he]⟩
+  have shift := route_moment_shift u u B (hasLaw_hyperCoord_fp (.pairBaseRttG z))
+    hQQ.meas ((QueueModulation.Reads.coord _).indep hQQ disjoint_compl_right)
+    hT (D := T) (fun θ => (hT θ).trans (mul_comm ..)) 1
+  simp only [Nat.cast_one,one_mul,pow_one] at shift
+  have h := (route_score (R := R) hij a t g pairs).scale hp.le
+  let m := gatedMoment Real.pi a (directionGate g t) pairs true
+  have hm : 0 ≤ m := (pair_score (R := R) hij a (directionGate g t) pairs).pos
+  have he : gatedRttMean Real.pi B pairs =
+      Real.exp (u^2/2) * (pop.rtt.median * (m * Real.exp (t^2/2))) := by
+    change pop.rtt.median * Real.exp ((u*u + t*t) / (1+1)) * m = _
+    rw [one_add_one_eq_two,add_div,Real.exp_add,← sq,← sq]
+    ring
+  rw [he]
+  refine gated (measurable_baseRtt_hyper i j) (by positivity) ?_
+  rw [shift, ENNReal.ofReal_mul (Real.exp_pos _).le]
+  refine mul_le_mul_right ?_ _
+  have hq := hQ.meas.ennreal_ofReal.indicator
+    (measurableSet_le (measurable_baseRtt_hyper i j) (measurable_const (a := g)))
+  refine (lintegral_unified_fst hq).symm.le.trans (h.avg.trans ?_)
+  exact ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_left
+    (mul_le_mul_of_nonneg_right (min_le_right ..) (Real.exp_pos _).le) hp.le)
+
 /-- At the random send time, the selected regime mark is still independent of
 the directional score and the original admission event. -/
 theorem direction_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B : ℝ)

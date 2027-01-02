@@ -77,11 +77,15 @@ incur the clock-rate ratio. -/
 def playbackLayer (extra margin rms routes delays : K) : K :=
   playbackMoment (sMul (sDiv extra (square margin)) (square rms)) extra routes delays
 
-/-- On routes up to the probe cutoff, the shorter one-way delay
-is at most half that cutoff. Remove their possible contribution
-from the full-prior saving before crediting the remaining routes. -/
-def tailSaving (fixed gate pass saved : K) : K :=
-  sMax s0 (sSub saved (sMul (sMul fixed gate) pass))
+/-- Keep the cutoff times probability as a fallback when the Gaussian
+moment bound is less accurate, including coarse CDF resolutions. -/
+def shortTrip (pi gate : K) (pairs : Nat) : K :=
+  sMin (sMul gate (routePass pi gate pairs)) (Transit.gatedRttMean pi gate pairs)
+
+/-- The shorter direction takes at most half the round trip. Remove
+the savings attributable to short routes before crediting long ones. -/
+def tailSaving (fixed shortMean saved : K) : K :=
+  sMax s0 (sSub saved (sMul fixed shortMean))
 
 /-- Only the last failed test falls back to the admission radius.
 Keep its starting radius in full, including the reserve for unplayed
@@ -93,7 +97,7 @@ def finalRoute (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     let start := radius cfg p r (exchangePrice p d)
     let limit := sMax gate (baseRttCeiling p.syncBudget p.knobs.maxReplyLag)
     let saved := gatedClockSaving pi fixed start limit pairs
-    let credit := tailSaving fixed gate (routePass pi gate pairs) saved
+    let credit := tailSaving fixed (shortTrip pi gate pairs) saved
     let gross := sMul (increment cfg p r d []) (Transit.routeTail pi gate pairs)
     sMax s0 (sSub gross (sMul (square (sExp maxClockLogRateK)) credit))
 

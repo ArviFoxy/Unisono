@@ -910,6 +910,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Transit.orderedMoment_bound,
     ``Unisono.Solutions.Tight.Bellman.Transit.host_score,
     ``Unisono.Solutions.Tight.Bellman.Transit.pair_score,
+    ``Unisono.Solutions.Tight.Bellman.Transit.gatedRttMean,
+    ``Unisono.Solutions.Tight.Bellman.Transit.gatedRttMean_bound,
     ``Unisono.Solutions.Tight.Bellman.Transit.ungated_pair,
     ``Unisono.Solutions.Tight.Bellman.Transit.direction_scale,
     ``Unisono.Solutions.Tight.Bellman.Transit.retryDrivers,
@@ -2016,6 +2018,9 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.playbackExposure,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.playbackRoute,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.playback_gap_rate,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.shortTrip,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.shortTrip_bound,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.finalRoute,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.finalCharge_rate,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.finalLayer_le,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.playbackReadRms,
@@ -2277,6 +2282,8 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.route_moment_shift,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.tailSaving,
     -- The review window depends only on the timer duration and hardware.
     ``Unisono.Solutions.Tight.Bellman.Timer.Deadlines.Tail.review_size,
     ``Unisono.Solutions.Tight.Bellman.ProbeBand.recenter_max,

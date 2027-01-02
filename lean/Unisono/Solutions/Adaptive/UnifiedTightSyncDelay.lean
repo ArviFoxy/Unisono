@@ -1258,7 +1258,7 @@ theorem fpDynBaseWinTruncSq_nonneg {score : ℝ → ℝ → ℝ} (hs : ∀ g α,
 omit pop supLaw in
 /-- Keep the original event while extracting the shared normal from a gated moment.
 The exponential tilt changes the cutoff even when the route loading is negative. -/
-private theorem route_moment_shift {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
+theorem route_moment_shift {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
     [IsProbabilityMeasure μ] {X Q S D T : Ω → ℝ} (u t B : ℝ)
     (hx : HasLaw X (gaussianReal 0 1) μ)
     (hy : Measurable fun θ => (Q θ, S θ)) (hi : IndepFun X (fun θ => (Q θ, S θ)) μ)
