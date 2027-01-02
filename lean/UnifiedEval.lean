@@ -9653,29 +9653,50 @@ private def testAdmission (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Flo
       close (wrong.violation / cfg.rate) 1)
     "detect a spurious decline when both forecasts favor acceptance"
 
-  -- With unit miss price and latency priced at one second of
-  -- misses, the two declined radii save 1/4 and 3/8 of a stream.
+  -- At the common half-second command the remaining credit is 1/2
+  -- minus the uncertainty radius. Both radii exceed the 1/4 cutoff.
+  let recovery := deriveParams cfg 2 {paid with sync := 24 * cfg.rate} {kn with syncRisk := 1}
   let estimates : AlgState (Fin 3) 2 Float := {AlgState.init kn.latGrid with
-    levels := [(0,0),(1,0)], edges := [(1,⟨0,0,0,1.5⟩),(2,⟨0,0,0,1.25⟩)]}
+    levels := [(0,0.5),(1,0.5)], edges := [(1,⟨0,0,0,0.75⟩),(2,⟨0,0,0,0.625⟩)]}
   let msg (h : Fin 3) : AlgMsg (Fin 3) 2 Float :=
-    .audio 0 0 0 0 true (syncInfoFor bound estimates h 0)
+    .audio 0 0 0 0 true (syncInfoFor recovery estimates h 0)
   let batch : AlgAction (Fin 3) 2 Float := ⟨[(1,msg 1,none),(2,msg 2,none)],[],[]⟩
-  let choose := recoveryChoice cfg bound estimates 0 batch
-  let onlyFirst := recoveryChoice cfg bound estimates 0 {batch with sends := [(1,msg 1,none)]}
-  let shared := recoveryChoice {cfg with host := fun _ => 1} bound estimates 0 batch
-  check (choose.1 == some 1 && close (choose.2 / cfg.rate) 0.375 &&
-    onlyFirst.1 == some 0 && close (onlyFirst.2 / cfg.rate) 0.25 &&
-    shared.1 == some 0 && close (shared.2 / cfg.rate) 0.5 &&
+  let choose := recoveryChoice cfg recovery estimates 0 batch
+  let onlyFirst := recoveryChoice cfg recovery estimates 0 {batch with sends := [(1,msg 1,none)]}
+  let together := {cfg with host := fun _ => 1}
+  let shared := recoveryChoice together recovery estimates 0 batch
+  check (close recovery.syncBudget 0.25 && choose.1 == some 1 && close (choose.2 / cfg.rate) 0.1875 &&
+    onlyFirst.1 == some 0 && close (onlyFirst.2 / cfg.rate) 0.125 &&
+    shared.1 == some 0 && close (shared.2 / cfg.rate) 0.25 &&
     bestRecovery (fun _ : Fin 2 => (0 : Float)) [0,1] == (none,0) &&
     bestRecovery (fun _ : Fin 2 => (-1 : Float)) [0,1] == (none,0))
     "price each host once with all its speakers and only the available batch"
-  let veto := fun (st : AlgState (Fin 3) 2 Float) => (recoveryChoice cfg bound st 0 batch).1.isNone
+  let veto := fun (st : AlgState (Fin 3) 2 Float) => (recoveryChoice cfg recovery st 0 batch).1.isNone
   check (veto {estimates with edges := estimates.edges.take 1} &&
-    veto {estimates with edges := [(1,⟨0,0,0,1⟩),(2,⟨0,0,0,1.25⟩)]} &&
-    (recoveryChoice cfg bound estimates (bound.fenceAge+1) batch).1.isNone &&
-    (recoveryChoice {cfg with host := fun r => if r == 0 then 0 else 2} bound estimates 0 batch).1.isNone &&
-    (recoveryChoice cfg bound estimates 0 {batch with sends := []}).1.isNone)
+    veto {estimates with edges := [(1,⟨0,0,0,0.5⟩),(2,⟨0,0,0,0.625⟩)]} &&
+    (recoveryChoice cfg recovery estimates (recovery.fenceAge+1) batch).1.isNone &&
+    (recoveryChoice {cfg with host := fun r => if r == 0 then 0 else 2} recovery estimates 0 batch).1.isNone &&
+    (recoveryChoice cfg recovery estimates 0 {batch with sends := []}).1.isNone)
     "veto recovery on a missing, accepted, expired or local clock, or an empty batch"
+  let late := {estimates with levels := [(0,0.5),(1,0.875)]}
+  let tight := {estimates with levels := [(0,0.375),(1,0.3125)]}
+  check (veto tight && (recoveryChoice cfg recovery late 0 batch).1 == some 0 &&
+    (recoveryChoice together recovery late 0 batch).1.isNone)
+    "respect hardware lead, rank by commanded delay and keep losses on a shared ready bit"
+  let lead := cfg.speakerLead 0 +
+    (cfg.capBlock + cfg.outBlock 0 + 2).toFloat / cfg.rate + kn.delayPad
+  check (close (recoveryCreditCap cfg recovery 0 / cfg.rate) (0.5 - lead) &&
+    close (recoveryHostCap together recovery 0 / cfg.rate) (1 - 2 * lead) &&
+    recoveryCreditCap cfg bound 0 == 0 && recoveryCreditCap cfg bound 1 == 0 &&
+    recoveryQuote cfg bound estimates 0.5 [0,1] == 0)
+    "a clock-only offer can promise savings after the timing cost has exhausted them"
+  let tracked := {paid with tracking := cfg.rate}
+  -- At target 1 the derivative vanishes. At target 5/4 it is
+  -- negative, and the worst error takes delay from 1/2 to 3/8.
+  check (close (recoveryTiming tracked 1 0.125 1 0.5 / cfg.rate) 0.765625 &&
+    close (recoveryTiming tracked 1 0.125 1.25 0.5 / cfg.rate) 1.140625 &&
+    close (recoveryTiming tracked 0 0.125 1.25 0.5 / cfg.rate) 1.0625)
+    "share one timing error between latency and tracking, including negative slopes"
 
 private def testClockBand (check : Bool → String → IO Unit) (close : Float → Float → Bool)
     (line : Timeline) : IO Unit := do
@@ -11785,6 +11806,16 @@ private def reportAdmission (label : String) (cfg : AlgConfig (Fin H) R Float)
   IO.println (s!"{label} admission decision gap /s peak {fmtF (2 * max 0 (-lo)) 9} " ++
     s!"propagation {fmtF (2*(short + tail)) 9} plus twice the priced excess squared radius " ++
     "(fixed peer limit, requires positive miss price)")
+  let rs := List.finRange R
+  let scale := (max 1 R).toFloat
+  let share := (bestRecovery (fun i => (cfg.speakersOn (cfg.host i)).length.toFloat) rs).2 / scale
+  let before := share * min (max 0 (-lo)) (price * square radius)
+  let timing := (bestRecovery (recoveryHostCap cfg p) rs).2 / scale
+  unless before.isFinite && timing.isFinite && 0 ≤ timing do
+    throw (IO.userError "Invalid recovery forecast ceiling")
+  IO.println (s!"{label} recovery forecast cap /s clock {fmtF before 9} " ++
+    s!"timing {fmtF timing 9} joint {fmtF (min before timing) 9} " ++
+    "(per unit exposure, positive miss price, continuation error open)")
 
 private def renderedCosts (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (c : EvalWeights Float) (timing : Float) : Float :=

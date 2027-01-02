@@ -1329,18 +1329,61 @@ def allDeclined (cfg : AlgConfig H R K) (p : DerivedParams K) (st : AlgState H R
     decide (cfg.host r ≠ cfg.sender) &&
       (admissionOffer p st (cfg.host r) now).any fun u => !u.1
 
-/-- Price one destination, counting all its speakers. A release
-changes only audio headers already scheduled for this handover.
-The forecast assumes these speakers play and other hosts stay silent.
-Arrival, stale estimates and actual overlap enter the continuation. -/
+/-- Worst expected latency and tracking price around the announced delay
+when the timing error has second moment at most `risk * x²`. The slope
+is shared by the two costs, including when tracking favors more delay. -/
+def recoveryTiming (w : EvalWeights K) (risk x target delay : K) : K :=
+  let delta := sSub delay target
+  let slope := sAdd w.latency (sMul (sAdd w.tracking w.tracking) delta)
+  let energy := sMul risk (squared x)
+  sAdd (sAdd (sMul w.latency delay) (sMul w.tracking (squared delta)))
+    (sAdd (sMul (AlgScalar.abs slope) (AlgScalar.sqrt energy)) (sMul w.tracking energy))
+
+/-- Budget half the measured round trip plus extrapolation (the offer
+radius) on top of the existing startup allowance for this device. This
+is a forecast of availability, not a deadline guarantee. -/
+def recoveryLead (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
+  let dep : EvalDep K :=
+    { rate := cfg.rate, capBlock := cfg.capBlock, outBlock := cfg.outBlock r
+      capBuffer := cfg.capBuffer, speakerLead := cfg.speakerLead r, lookahead := p.lookahead }
+  sMax s0 (startupDelay dep p.knobs false s0)
+
+/-- On a decline the announced delay must cover the cutoff and device
+lead to earn any credit. Evaluating the timing cost at either extreme
+of the forecast error also charges at least the larger of the extra
+latency at the positive extreme and the mean quadratic cost. -/
+def recoveryCreditCap (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
+  let energy := sMul p.knobs.syncRisk (squared p.syncBudget)
+  let base := sMul p.weights.latency (sAdd p.syncBudget (recoveryLead cfg p r))
+  let extra := sMax (sMul p.weights.latency (AlgScalar.sqrt energy))
+    (sMul p.weights.tracking energy)
+  sMax s0 (sSub (forecastMissPrice cfg p) (sAdd base extra))
+
+def recoveryHostCap (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
+  (cfg.speakersOn (cfg.host r)).foldr (fun j rest =>
+    sAdd (recoveryCreditCap cfg p j) rest) s0
+
+/-- A host has a single ready bit. Keep the signed value of each
+speaker forecast to play, even when its timing price exceeds silence. -/
+def recoveryQuote (cfg : AlgConfig H R K) (p : DerivedParams K) (st : AlgState H R K)
+    (x : K) (rs : List (Fin R)) : K :=
+  rs.foldr (fun j rest =>
+    let delay := assocGet st.levels j s0
+    if AlgScalar.le (sAdd x (recoveryLead cfg p j)) delay then
+      sAdd (sSub (forecastMissPrice cfg p)
+        (recoveryTiming p.weights p.knobs.syncRisk x st.lastTarget delay)) rest
+    else rest) s0
+
+/-- Only scheduled audio headers can change. The quote prices the
+announced delays on this host. Actual delivery, clock bias beyond the
+budget, synchronization, speed changes and skips enter the continuation. -/
 def recoveryValue (cfg : AlgConfig H R K) (p : DerivedParams K) (st : AlgState H R K)
     (now : K) (a : AlgAction H R K) (r : Fin R) : K :=
   let dst := cfg.host r
   let available := a.sends.any fun (h,msg,_) => decide (h = dst) && (msg matches .audio ..)
   if available then
     (admissionOffer p st dst now).elim s0 fun u =>
-      let count := ((List.finRange R).filter fun j => decide (cfg.host j = dst)).length
-      sMul (AlgScalar.ofNat count) (admissionSaving cfg.rate p.knobs.syncRisk u.2 p.weights)
+      recoveryQuote cfg p st u.2 (cfg.speakersOn dst)
   else s0
 
 /-- Compare holding with releasing a single destination. Only the

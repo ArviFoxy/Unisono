@@ -1965,9 +1965,13 @@ handover `B`, or `--price-recovery` to repeat the choice at every
 handover, including warm-up. Every speaker must be remote and have a
 fresh, in-range clock estimate that the current controller declines.
 The sender considers only hosts with an audio packet already scheduled.
-It counts the speakers at each host, forecasts the saving from playing
-without overlap and releases the best positive offer. A release changes
-only the ready bit in that host's audio headers.
+For each speaker it checks whether the announced delay covers the clock
+radius and the device's startup allowance. If so, it prices latency and
+target tracking together at that delay under a common timing error.
+Otherwise it forecasts zero saving. A single ready bit affects every
+speaker on a host, so the sender sums their signed savings and releases
+the host with the largest positive total. A release changes only the
+ready bit in that host's audio headers.
 
 `RecoveryPrice` reports the first choice and counts changed handovers
 through the requested drain, including warm-up. `firstSavingPerSec`
@@ -1976,9 +1980,14 @@ averages the realized improvement over all speakers and the whole
 score window. An earlier release can still be playing when the
 sender chooses again. The replay charges
 all five costs, including synchronization on any overlapping frames.
-In the [warmed stress replays](docs/theorems.md#releasing-one-host-when-all-clock-offers-decline),
-the rule helped one speaker on one draw. The other speaker stayed
-silent. The default controller keeps its original clock limit.
+The default controller keeps its original clock limit.
+
+The [recovery comparison](docs/theorems.md#releasing-one-host-when-all-clock-offers-decline)
+includes feasible releases the forecast declined. The `recovery forecast cap`
+row bounds the predicted saving per unit exposure. A zero cap means
+the rule always holds at those settings. A missed opportunity can still
+appear in the posterior error term. Neither the forecast nor a single
+replay establishes an improvement under the full prior.
 
 The window report compares the sender's preferred common deadline with
 the one it would choose if timing accrued only on delivery for all

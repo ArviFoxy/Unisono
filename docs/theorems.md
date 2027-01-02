@@ -630,24 +630,45 @@ fresh estimate within the latency horizon that fails the usual clock
 limit. This is a statement about offers. A receiver may still be
 playing with an older estimate.
 
-On that event, the sender considers each host with audio already
-scheduled. For a host with radius x and h speakers, the forecast
-assumes those speakers can play and no other host will overlap.
-It estimates the joint saving per second as
+On that event, each candidate host must have audio already scheduled.
+The sender estimates a joint saving for the speakers at that host.
+For speaker j let L be its announced delay, T the current target, x
+the host's clock radius and dⱼ the startup allowance without transit.
+This allowance includes the hardware lead, capture and playback block
+lengths, resampler lookahead and configured padding, with a floor of
+zero. The radius includes half the measured round trip and an allowance
+for extrapolation. The test L ≥ dⱼ + x forecasts whether audio will
+arrive in time. The speaker contributes zero if the test fails.
+
+For a speaker passing this test, write λ for the latency weight, β
+for tracking, B for the price of a second of missed output at the
+nominal sample rate and k for the configured clock risk multiplier.
+The forecast allows a common error ε in both timing costs with
+E[ε²] ≤ v = k x². Expanding the two costs gives
 
 ```text
-h × (missed × sampleRate − latency × x − syncRisk × tracking × x²).
+a = λ + 2β(L − T)
+E[cost] = λL + β(L − T)² + a E[ε] + β E[ε²]
+forecast saving = B − λL − β(L − T)² − |a| √v − βv.
 ```
 
-The sender keeps the first maximum if it is positive and otherwise
-holds. It changes only the ready bit on the chosen host's audio
-packets, including copies and repairs. The default sender always
-holds in this situation. `--price-recovery-at B` and
-`--price-recovery` test one handover and repeated choices respectively.
-Both replay all five costs. The forecast omits synchronization within
-the host as well as overlap with other hosts, speed changes and the
-risk of not having audio available. Those effects can all change the
-realized saving.
+[`ClockRecovery.timing_greatest`](../lean/Unisono/Bellman/ClockRecovery.lean)
+proves that the price subtracted from B is the largest compatible
+with the forecast second moment bound. A constant error of magnitude √v
+in the direction of the slope attains it. When playback is early,
+tracking can favor extra delay enough to cancel the latency slope.
+The risk budget describes a forecast. The prior need not respect
+that budget on frames selected for playback.
+
+The sender adds **signed** savings because one ready bit covers the
+whole host. It releases the first host with the largest strictly
+positive total, changing only that host's scheduled audio headers,
+including copies and repairs. Otherwise it holds. The default sender
+continues to hold on this event. `--price-recovery-at B` tests a single
+handover and `--price-recovery` repeats the decision including warm-up.
+The replay scores all five objectives. Delivery errors, synchronization
+within and between hosts, skips, speed changes and the duration of
+the release can all change the realized saving.
 
 **Replay results.** With the HiFi options above, replace
 `--price-admission 8000 R` with `--price-recovery-at 8000` to test
@@ -670,47 +691,99 @@ warmed replay on seed 0 made no change on any of the eight profiles.
 
 For a startup check, use the tilted seed 1 options with `--warm 0
 --seconds 6` and omit `--windows`. HiFi misses fell to 66.17%.
-Stage released 1,563 batches through the end of the requested drain
-and still missed every output. On 217,994 slots it had a clock but
-lacked the required audio. Video first released during the drain,
-after the six-second score window. The other five profiles held.
-These are individual draws. They do not establish a population gain.
+The other seven profiles held. In the earlier clock-only replay at
+`4586f79`, Stage released 1,563 batches through the drain and still
+missed every output. It had a clock but lacked audio on 217,994 slots.
+Video first released during the drain. These individual draws do not
+establish a population gain.
 
-[`ClockRecovery.choice_spec`](../lean/Unisono/Bellman/ClockRecovery.lean)
-proves the maximization for the shared scalar kernel.
-`forecast_observable` shows that the selected value, including
-packet availability, uses only the sender's information. Write F for
-this value divided by the total number of speakers. F is zero if
-the sender cannot propose a release.
+On the same tilted seed after 40 seconds of warm-up, the clock-only
+Video rule released 9,245 batches including warm-up and drain. Over
+the 12 scored seconds it saved 542.83 units per speaker-second on
+misses but spent 1,927.66 more on tracking. The loss increased by
+1,384.82. The joint forecast held on both Video and Stage. That
+avoided the extra Video cost, but both profiles still missed every
+output. A better ranking of two bad actions leaves a playback problem.
 
-**What this bounds.** `sender_split` isolates the cost of holding
-against feasible prescriptions that can hold or make that particular
-release. Both sides can reoptimize their future actions. The rest of
-`senderLoss` still includes other choices of host. Given exposure e,
-write m = eF. For a fixed pair of continuations let d be the signed
-reduction in clipped total cost and z its conditional mean given the
-sender's history. The uncovered charge is
+`ClockRecovery.choice_spec` proves the maximization for the shared
+scalar kernel. `forecast_observable` shows that the selected value
+uses only the sender's local information. Let F be the positive
+winning value divided by the total number of speakers, or zero
+when the rule holds.
+
+**What this bounds.** `sender_split` separates the cost of holding
+against feasible prescriptions allowed to release **any one scheduled
+host** on this event. This includes a host that received a negative
+quote. `proposal_mem` checks that the forecast selects from the same
+actions. Both sides can reoptimize their future actions. Other sender
+choices remain in `otherLoss`.
+
+For exposure e put m = eF. For a pair of continuations let D be the
+signed reduction in clipped average cost across all five objectives.
+Let z be its conditional mean given the sender's history, and y the
+smaller of z and m. Write A for the event z > m. Then
 
 ```text
 Q(z) = max(0, E[max(0, z − m)] − E[max(0, −z)])
-Q(z) ≤ max(0, E[d]) ≤ Q(z) + e E[F]
-Q(z) ≤ sqrt(MSE(d, m) − MSE(d, z)).
+Q(z) ≤ max(0, E[D]) ≤ Q(z) + e E[F]
+MSE(D, y) − MSE(D, z) = E[max(0, z − m)²]
+Q(z) ≤ √Pr(A) × √(MSE(D, y) − MSE(D, z))
+     ≤ √(MSE(D, m) − MSE(D, z)).
 ```
 
-`error_le_rms` subtracts the error that remains even with the exact
-posterior mean. `release_bounds` preserves the optimization over
-feasible policy pairs and can also use the charge given the sender's
-retained state. `surprise_sum_le` bounds the sum of uncovered charges
-by a single horizon cap. No independence between handovers is needed.
+`cappedBayes_best` proves that y minimizes mean squared error among
+local predictions bounded above by m. `cappedBayes_mse` subtracts
+the irreducible posterior variance. Applying Cauchy–Schwarz on A
+gives `error_le_shortfall`. The earlier two-sided bound follows
+by dropping the probability factor and using m itself as the predictor.
+The posterior is an analytical benchmark. Its value and the probability
+of A have no numerical upper estimate here beyond the coarse bounds.
 
-With positive miss price, let s be the largest fraction of speakers
-on one host. In the [clock comparison](#synchronization-cost-of-admitting-a-speaker)
+`release_bounds` and `surprise_le_shortfall` retain the optimization
+over feasible policy pairs. The calculation can also use the error
+charge given the sender's retained state. `surprise_sum_le` limits
+the accumulated uncovered charges to one clipping cap per horizon
+without assuming independent handovers.
+
+**Forecast ceiling.** With positive miss price, let s be the largest
+fraction of speakers on one host, t the usual clock cutoff and
+v₀ = k t². Every contributing delay satisfies L ≥ t + dⱼ. At the
+positive endpoint of the error interval, latency alone costs at least
+λ(L + √v₀). Averaging both endpoints costs at least λL + βv₀. Thus
+
+```text
+Cⱼ = max(0, B − λ(t + dⱼ) − max(λ√v₀, βv₀))
+C = max over hosts of the sum of their Cⱼ, divided by the speaker count.
+```
+
+The `recovery forecast cap` row evaluates C and the earlier clock
+ceiling in cost units per second per unit exposure. For the 48 kHz
+examples the Float caps are
+
+
+| Profile | Clock | Timing C | Smaller cap |
+|:--|--:|--:|--:|
+| Unit | 0.00 | 23,998.56 | 0.00 |
+| HiFi | 23,999.39 | 23,999.13 | 23,999.13 |
+| Live | 23,771.89 | 23,647.81 | 23,647.81 |
+| LipSync | 23,761.25 | 23,761.11 | 23,761.11 |
+| Monitor | 19,102.60 | 16,355.69 | 16,355.69 |
+| Video | 8,219.18 | 8,219.18 | 8,219.18 |
+| Smooth | 23,771.89 | 23,647.81 | 23,647.81 |
+| Stage | 8,077.20 | 0.00 | 0.00 |
+
+When the joint cap is zero, `hold_of_zero` proves the sender holds
+and `releaseLoss_of_zero` puts the entire Bellman cost of declining
+into the posterior error term. The proof cannot lower that cost by
+filtering out inconvenient alternatives.
+
+In the [clock comparison](#synchronization-cost-of-admitting-a-speaker)
 below, every speaker's clipped squared radius X equals t² whenever a
 release is possible. Any fixed speaker i therefore witnesses that
 event, even when the choice of host depends on all estimates.
 
 ```text
-E[F] ≤ s × min(P, p k t²) × Pr(all offers eligible and declined)
+E[F] ≤ min(C, s × min(P, p k t²)) × Pr(all offers eligible and declined)
 E[F] ≤ s × p k × (V + D(i, handover)).
 ```
 
@@ -4294,6 +4367,22 @@ had usable audio in its cache for 1,228 silent slots, but no candidate
 passed its timing checks. A count of eligible packets misses this
 effect. Changing the weights can change both the schedule and these
 numbers.
+
+A separate replay of an increase the forecast **rejected** illustrates
+the difference between a weight choice and a control error. Run `--proof-prior
+--profile Stage --seed 2 --runs 1 --warm 40 --history 0 --seconds 12
+--drain 3 --windows --trace-levels --price-higher 4 14`. No fresh
+audio packets were lost on the original run. Both speakers still
+missed audio at their requested positions. Raising the common command
+from 33.8 to 39.2 ms reduced misses from 19,297 to 17,428 across
+1,152,008 slots. Pair RMS improved from 0.17531 to 0.17495 ms.
+
+The extra latency cost 1,183.67 units per speaker-second. Fewer misses
+saved 77.88, tracking contributed zero and the combined improvement
+from sync and roughness was below 0.001. Holding therefore won by
+1,105.79 under these weights on this draw. This comparison says
+nothing about smaller changes between the grid points or whether
+those weights match a listener's preferences.
 
 #### Pricing the option to wait
 

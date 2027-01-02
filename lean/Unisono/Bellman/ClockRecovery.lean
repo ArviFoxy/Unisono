@@ -5,10 +5,11 @@ public import Unisono.Bellman.Admission
 /-!
 # The value of releasing one host when all clock offers decline
 
-The action is selected from the sender's current estimates and scheduled
-packets. The forecast prices only the released speakers. Its error is
-measured against whole continuations, including any playback that
-persists after a previous announcement.
+The sender prices its announced delays and current clock estimates.
+The Bellman comparison includes every scheduled destination on the
+joint decline event, even if all the quotes are negative. The error
+includes the whole continuation, including any playback that persists
+after a previous announcement.
 -/
 @[expose] public noncomputable section
 
@@ -23,6 +24,119 @@ open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 
 set_option linter.concreteInstances false
 variable {H : Type} {R : ℕ} [DecidableEq H]
+
+/-- Expected latency and tracking cost for an error with first and
+second moments `m` and `v`. The same error affects both terms. -/
+def momentCost (w : EvalWeights ℝ) (target delay m v : ℝ) : ℝ :=
+  w.latency * (delay + m) + w.tracking *
+    ((delay - target) ^ 2 + 2 * (delay - target) * m + v)
+
+/-- At a fixed announced delay the joint price is exact for the
+forecast moment set. A constant signed error attains it. This does
+not assert that actual playback obeys the forecast budget. -/
+theorem timing_greatest (w : EvalWeights ℝ) {risk : ℝ} (hr : 0 ≤ risk)
+    (hw : 0 ≤ w.tracking) (x target delay : ℝ) :
+    IsGreatest {z | ∃ m v : ℝ, m ^ 2 ≤ v ∧ v ≤ risk * x ^ 2 ∧
+      z = momentCost w target delay m v} (recoveryTiming w risk x target delay) := by
+  let a := w.latency + (w.tracking + w.tracking) * (delay - target)
+  let base := w.latency * delay + w.tracking * ((delay - target) * (delay - target))
+  let v := risk * (x * x)
+  have hv : 0 ≤ v := mul_nonneg hr (mul_self_nonneg x)
+  have eq (m e : ℝ) : momentCost w target delay m e = base + (a * m + w.tracking * e) := by
+    unfold momentCost base a
+    ring
+  change IsGreatest _ (base + (|a| * Real.sqrt v + w.tracking * v))
+  simp only [sq x] at *
+  constructor
+  · by_cases ha : 0 ≤ a
+    · refine ⟨Real.sqrt v, v, (Real.sq_sqrt hv).le, le_rfl, ?_⟩
+      rw [eq,abs_of_nonneg ha]
+    refine ⟨-Real.sqrt v, v, by rw [neg_sq, Real.sq_sqrt hv], le_rfl, ?_⟩
+    rw [eq,abs_of_neg (lt_of_not_ge ha),neg_mul,mul_neg]
+  rintro z ⟨m,e,hm,he,rfl⟩
+  have h : |m| ≤ Real.sqrt v := by
+    rw [← Real.sqrt_sq_eq_abs]
+    exact Real.sqrt_le_sqrt (hm.trans he)
+  rw [eq]
+  refine add_le_add le_rfl (add_le_add ?_ (mul_le_mul_of_nonneg_left he hw))
+  exact (le_abs_self (a * m)).trans (by
+    rw [abs_mul]
+    exact mul_le_mul_of_nonneg_left h (abs_nonneg a))
+
+/-- Evaluate the same timing price at the positive endpoint and
+retain the nonnegative quadratic and absolute-slope terms separately. -/
+private theorem timing_lower (w : EvalWeights ℝ) {risk : ℝ} (hr : 0 ≤ risk)
+    (hw : 0 ≤ w.tracking) (x target delay : ℝ) :
+    w.latency * delay + max (w.latency * Real.sqrt (risk * (x*x)))
+      (w.tracking * (risk * (x*x))) ≤ recoveryTiming w risk x target delay := by
+  rw [add_max]
+  refine max_le ?_ ?_
+  · let v := risk * (x*x)
+    have hv : 0 ≤ v := mul_nonneg hr (mul_self_nonneg _)
+    have hv' : Real.sqrt v ^ 2 ≤ v := (Real.sq_sqrt hv).le
+    have h := (timing_greatest w hr hw x target delay).2
+      (show momentCost w target delay (Real.sqrt v) v ∈ _ from
+        ⟨_,_,hv',by rw [sq],rfl⟩)
+    refine le_trans ?_ h
+    rw [momentCost,mul_add]
+    exact le_add_of_nonneg_right (mul_nonneg hw (by
+      nlinarith only [hv', sq_nonneg (delay - target + Real.sqrt v)]))
+  change _ ≤ w.latency * delay + w.tracking * ((delay - target) * (delay - target)) +
+    (|w.latency + (w.tracking + w.tracking) * (delay - target)| *
+      Real.sqrt (risk * (x*x)) + w.tracking * (risk * (x*x)))
+  exact add_le_add (le_add_of_nonneg_right (mul_nonneg hw (mul_self_nonneg _)))
+    (le_add_of_nonneg_left (mul_nonneg (abs_nonneg _) (Real.sqrt_nonneg _)))
+
+omit [DecidableEq H] in
+private theorem speaker_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (hl : 0 ≤ p.weights.latency) (ht : 0 ≤ p.weights.tracking)
+    (hr : 0 ≤ p.knobs.syncRisk) (hc : 0 ≤ p.syncBudget) (r : Fin R)
+    {x delay : ℝ} (target : ℝ) (hx : p.syncBudget ≤ x)
+    (hd : x + recoveryLead cfg p r ≤ delay) :
+    let credit := forecastMissPrice cfg p - recoveryTiming p.weights p.knobs.syncRisk x target delay
+    credit ≤ admissionSaving cfg.rate p.knobs.syncRisk x p.weights ∧
+    credit ≤ recoveryCreditCap cfg p r := by
+  let w := p.weights
+  let e (t : ℝ) := p.knobs.syncRisk * (t*t)
+  have he : e p.syncBudget ≤ e x :=
+    mul_le_mul_of_nonneg_left (mul_self_le_mul_self hc hx) hr
+  have hx' : x ≤ delay :=
+    (le_add_of_nonneg_right (show 0 ≤ recoveryLead cfg p r from le_max_left ..)).trans hd
+  have low := timing_lower w hr ht x target delay
+  constructor
+  · apply sub_le_sub_left
+    refine le_trans ?_ low
+    change x * (w.latency + p.knobs.syncRisk * w.tracking * x) ≤ _
+    calc
+      _ = w.latency * x + w.tracking * e x := by unfold e; ring
+      _ ≤ _ := add_le_add (mul_le_mul_of_nonneg_left hx' hl) (le_max_right ..)
+  · refine le_trans ?_ (le_max_right ..)
+    apply sub_le_sub_left
+    refine le_trans ?_ low
+    exact add_le_add (mul_le_mul_of_nonneg_left ((add_le_add_left hx _).trans hd) hl)
+      (max_le_max (mul_le_mul_of_nonneg_left (Real.sqrt_le_sqrt he) hl)
+        (mul_le_mul_of_nonneg_left he ht))
+
+omit [DecidableEq H] in
+private theorem quote_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (hl : 0 ≤ p.weights.latency) (ht : 0 ≤ p.weights.tracking)
+    (hr : 0 ≤ p.knobs.syncRisk) (hc : 0 ≤ p.syncBudget)
+    (st : AlgState H R ℝ) {x : ℝ} (hx : p.syncBudget ≤ x) (rs : List (Fin R)) :
+    recoveryQuote cfg p st x rs ≤ rs.length *
+      max 0 (admissionSaving cfg.rate p.knobs.syncRisk x p.weights) ∧
+    recoveryQuote cfg p st x rs ≤
+      rs.foldr (fun j z => recoveryCreditCap cfg p j + z) 0 := by
+  induction rs with
+  | nil => simp only [List.length_nil, Nat.cast_zero, zero_mul]; exact ⟨le_rfl,le_rfl⟩
+  | cons r rs ih =>
+    rw [List.length_cons,Nat.cast_add,Nat.cast_one,add_mul,one_mul,add_comm]
+    simp only [recoveryQuote, List.foldr_cons] at ih ⊢
+    split
+    next hd =>
+      have h := speaker_bounds cfg p hl ht hr hc r st.lastTarget hx (of_decide_eq_true hd)
+      exact ⟨add_le_add (h.1.trans (le_max_right ..)) ih.1,add_le_add h.2 ih.2⟩
+    exact ⟨ih.1.trans (le_add_of_nonneg_left (le_max_left ..)),
+      ih.2.trans (le_add_of_nonneg_left (show 0 ≤ recoveryCreditCap cfg p r from le_max_left ..))⟩
 
 private theorem best_spec (v : Fin R → ℝ) (xs : List (Fin R)) :
     let a := bestRecovery v xs
@@ -161,14 +275,23 @@ private theorem regret_declined (p : UnifiedSpace H R) (i : Fin R) {x : ℝ}
   rw [ho]
   rfl
 
-/-- On a release, every receiver was eligible and declined. The selected
-host's entire forecast is precisely the positive edge of the existing
-clock comparison, summed over its speakers. -/
+def onWire (dst : H) (s : H × AlgMsg H R ℝ × Option (ℕ × ℕ)) : Bool :=
+  decide (s.1 = dst) && (s.2.1 matches .audio ..)
+
+def scheduled (i : Fin R) (p : UnifiedSpace H R) : Bool :=
+  (runHostStep (cfg) (tp) dep.sender ((vAt p).map toAlgEvent)).2.sends.any
+    (onWire (dep.host i))
+
+/-- Every selected host has a scheduled packet, and the signed sum
+of feasible speakers respects both the original clock envelope and
+the joint hardware and timing cap. -/
 theorem choose_spec (p : UnifiedSpace H R) :
     let a := pick (vAt p)
     (a.1 = none ∧ a.2 = 0) ∨
       eligible dep la c hk b p ∧ ∃ i, a.1 = some i ∧ 0 < a.2 ∧
-        a.2 = speakers dep i * offerRegret dep la c hk i b p := by
+        scheduled dep la c hk b i p = true ∧
+        a.2 ≤ speakers dep i * offerRegret dep la c hk i b p ∧
+        a.2 ≤ recoveryHostCap (cfg) (tp) i := by
   let run := runHostStep (cfg) (tp) dep.sender ((vAt p).map toAlgEvent)
   unfold choose
   cases hv : (vAt p).getLast? with
@@ -195,21 +318,25 @@ theorem choose_spec (p : UnifiedSpace H R) :
     unfold recoveryValue at he
     dsimp only at he
     split at he
-    · change a.2 = (admissionOffer (tp) run.1 (dep.host i) e.reading).elim _ _ at he
+    next hs =>
+      refine ⟨?_,?_⟩
+      · unfold scheduled
+        convert hs using 2
+        funext s
+        rcases s with ⟨h,msg,z⟩
+        cases msg <;> rfl
+      change a.2 = (admissionOffer (tp) run.1 (dep.host i) e.reading).elim _ _ at he
       rw [hx] at he
-      let g := admissionSaving dep.rate kn.syncRisk x (EvalWeights.ofWeights c)
-      change a.2 = (speakers dep i : ℝ) * g at he
-      have hg : 0 ≤ g := by
-        by_contra! hneg
-        exact (hp.trans_eq he).not_ge (mul_nonpos_of_nonneg_of_nonpos (by positivity) hneg.le)
-      rw [max_eq_right hg]
-      exact he
+      have ht := (admissionOffer_eq _ _ _ _ hx).2.2.1
+      have htx : (tp).syncBudget ≤ x := (lt_of_not_ge (mt ht.mpr Bool.false_ne_true)).le
+      change a.2 ≤ _ ∧ a.2 ≤ _
+      rw [he]
+      exact quote_bounds (cfg) (tp) c.latency.coe_nonneg c.tracking.coe_nonneg
+        hk.syncRisk_nonneg (tightParams_syncBudget_pos dep la c hk).le run.1 htx
+        ((cfg).speakersOn (dep.host i))
     exact (hp.ne' he).elim
 
 open Unisono.Spec.Streaming.RunMeasurable
-
-private def onWire (dst : H) (s : H × AlgMsg H R ℝ × Option (ℕ × ℕ)) : Bool :=
-  decide (s.1 = dst) && (s.2.1 matches .audio ..)
 
 omit pop [Fintype H] [TimingSupport pop] in
 private theorem onWire_measurable [MeasurableSpace H] [DiscreteMeasurableSpace H] [Countable H]
@@ -229,10 +356,6 @@ private theorem onWire_measurable [MeasurableSpace H] [DiscreteMeasurableSpace H
   have hb : Measurable fun u : H × Bool => decide (u.1 = dst) && u.2 :=
     measurable_of_countable _
   exact hb.comp (measurable_fst.prodMk (ha.comp measurable_snd.fst))
-
-private def scheduled (i : Fin R) (p : UnifiedSpace H R) : Bool :=
-  (runHostStep (cfg) (tp) dep.sender ((vAt p).map toAlgEvent)).2.sends.any
-    (onWire (dep.host i))
 
 private theorem scheduled_observable (i : Fin R) :
     Measurable[information dep la c hk b] (scheduled dep la c hk b i) := by
@@ -258,22 +381,50 @@ private theorem scheduled_observable (i : Fin R) :
 
 private def quoteAt (i : Fin R) (p : UnifiedSpace H R) : ℝ :=
   if scheduled dep la c hk b i p then
-    (offer i b p).elim 0 fun u =>
-      speakers dep i * admissionSaving dep.rate kn.syncRisk u.2 (EvalWeights.ofWeights c)
+    let st := runTightHost (cfg) (tp) dep.sender ((vAt p).map toAlgEvent)
+    recoveryQuote (cfg) (tp) st ((offer i b p).elim 0 Prod.snd) ((cfg).speakersOn (dep.host i))
   else 0
+
+omit pop [Fintype H] [TimingSupport pop] [DecidableEq H] in
+private theorem measurable_quote [MeasurableSpace H] [DiscreteMeasurableSpace H] [Countable H]
+    {Ω : Type} [MeasurableSpace Ω] (config : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {st : Ω → AlgState H R ℝ} (hs : Measurable st) {x : Ω → ℝ} (hx : Measurable x)
+    (rs : List (Fin R)) : Measurable fun z => recoveryQuote config p (st z) (x z) rs := by
+  have ht : Measurable fun z => (st z).lastTarget :=
+    measurable_algState_g2.snd.snd.snd.snd.comp hs
+  have he := (measurable_const (a := p.knobs.syncRisk)).mul (hx.mul hx)
+  induction rs with
+  | nil => exact measurable_const
+  | cons i rs ih =>
+    let d (z : Ω) := assocGet (st z).levels i (0 : ℝ)
+    have hd : Measurable d := (measurable_delayCommand i).snd.comp hs
+    have ha := hd.sub ht
+    have hb : Measurable fun z => recoveryTiming p.weights p.knobs.syncRisk (x z)
+        (st z).lastTarget (d z) :=
+      (measurable_const.mul hd |>.add (measurable_const.mul (ha.mul ha))).add
+        (((measurable_const.add (measurable_const.mul ha)).abs.mul
+          (Real.continuous_sqrt.measurable.comp he)).add (measurable_const.mul he))
+    change Measurable fun z => if AlgScalar.le (sAdd (x z) (recoveryLead config p i)) (d z)
+      then forecastMissPrice config p - recoveryTiming p.weights p.knobs.syncRisk (x z)
+        (st z).lastTarget (d z) + recoveryQuote config p (st z) (x z) rs
+      else recoveryQuote config p (st z) (x z) rs
+    have eq (a b : ℝ) : (AlgScalar.le a b = true) ↔ a ≤ b := decide_eq_true_iff
+    simp only [eq]
+    exact Measurable.ite (measurableSet_le (hx.add measurable_const) hd)
+      ((measurable_const.sub hb).add ih) ih
 
 private theorem quote_observable (i : Fin R) :
     Measurable[information dep la c hk b] (quoteAt dep la c hk b i) := by
   let _ : MeasurableSpace H := ⊤
   let _ : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
-  let f (_ : Bool) (x : ℝ) :=
-    speakers dep i * admissionSaving dep.rate kn.syncRisk x (EvalWeights.ofWeights c)
-  have hf : ∀ a, Measurable (f a) := fun _ => measurable_const.mul
-    (measurable_const.sub (measurable_id.mul (measurable_const.add
-      (measurable_const.mul measurable_id))))
+  let _ : MeasurableSpace (UnifiedSpace H R) := information dep la c hk b
+  have hx : Measurable fun p => (offer i b p).elim 0 Prod.snd :=
+    (measurable_handoverOffer dep la c kn i (fun _ x => x)
+      (fun _ => measurable_id)).comp (comap_measurable vAt)
+  have hs := (measurable_tightState (cfg) (tp) dep.sender).comp (comap_measurable vAt)
   exact Measurable.ite ((measurableSet_singleton true).preimage
     (scheduled_observable dep la c hk b i))
-    ((measurable_handoverOffer dep la c kn i f hf).comp (comap_measurable vAt)) measurable_const
+    (measurable_quote (cfg) (tp) hs hx ((cfg).speakersOn (dep.host i))) measurable_const
 
 omit pop [Fintype H] [TimingSupport pop] [DecidableEq H] in
 private theorem measurable_best {Ω : Type} [MeasurableSpace Ω] (v : Ω → Fin R → ℝ)
@@ -329,6 +480,11 @@ private theorem forecast_eq (p : UnifiedSpace H R) :
       rw [hev]
       unfold recoveryValue
       dsimp only
+      unfold runTightHost
+      rw [Option.bind_some]
+      have ha : admissionOffer (tp) run.1 ((cfg).host i) e.reading =
+          some (false,(ho i).choose) := (ho i).choose_spec
+      rw [(ho i).choose_spec,ha]
       congr 1
       unfold scheduled
       congr 2
@@ -366,10 +522,25 @@ theorem radius_eq (p : UnifiedSpace H R) (h : eligible dep la c hk b p) (i : Fin
   have ht : t0 < x := lt_of_not_ge (mt (admissionOffer_eq _ _ _ _ ho).2.2.1.mpr Bool.false_ne_true)
   exact min_eq_right (pow_le_pow_left₀ (tightParams_syncBudget_pos dep la c hk).le ht.le _)
 
-/-- Joint opportunity per output-second. A single destination can
-pay at most its own share of the smaller of the two cutoff bounds. -/
+/-- Maximum host total after pricing each device at its own hardware
+lead. The same host can appear several times without multiplying the
+bound, since the sender can release only one destination. -/
+def timingCeiling : ℝ :=
+  (bestRecovery (recoveryHostCap (cfg) (tp)) (List.finRange R)).2 / R
+
+/-- Joint opportunity per output-second. Keep both clock caps even
+when the timing cap is the smaller one on a particular deployment. -/
 def ceiling : ℝ :=
-  share dep * min (admissionPeak dep la c kn) (unitPrice * t0 ^ 2)
+  min (share dep * min (admissionPeak dep la c kn) (unitPrice * t0 ^ 2))
+    (timingCeiling dep la c (kn := kn))
+
+omit pop [Fintype H] [TimingSupport pop] in
+private theorem ceiling_nonneg (h : TightKnobsValid kn) :
+    0 ≤ ceiling dep la c (kn := kn) := by
+  have hp := mul_nonneg (peerPrice_nonneg R c) h.syncRisk_nonneg
+  exact le_min (mul_nonneg (share_bounds dep).1 (le_min (le_max_left ..)
+    (mul_nonneg hp (sq_nonneg _))))
+    (div_nonneg (best_spec (recoveryHostCap (cfg) (tp)) (List.finRange R)).1 (Nat.cast_nonneg _))
 
 def opportunity (p : UnifiedSpace H R) : ℝ :=
   if eligible dep la c hk b p then ceiling dep la c (kn := kn) else 0
@@ -386,21 +557,33 @@ independence assumption between the paths to different hosts. -/
 theorem forecast_le (hm : 0 < c.missed) (p : UnifiedSpace H R) :
     forecast dep la c hk b p ≤ opportunity dep la c hk b p := by
   have hs := (share_bounds dep).1
-  have hp := mul_nonneg (peerPrice_nonneg R c) hk.syncRisk_nonneg
-  have hq : 0 ≤ min (admissionPeak dep la c kn) (unitPrice * t0 ^ 2) :=
-    le_min (le_max_left ..) (mul_nonneg hp (sq_nonneg _))
   unfold forecast opportunity
   rcases choose_spec dep la c hk b p with ⟨_,ha⟩ | ⟨he,i,_,_,ha⟩
   · rw [ha,zero_div]
     split
-    · exact mul_nonneg hs hq
+    · exact ceiling_nonneg dep la c hk
     exact le_rfl
-  rw [ite_eq_left he,ha,mul_div_right_comm]
+  rw [ite_eq_left he]
+  refine le_min ?_ (div_le_div_of_nonneg_right
+    (ha.2.2.trans ((best_spec (recoveryHostCap (cfg) (tp)) (List.finRange R)).2.1
+      i (List.mem_finRange i))) (Nat.cast_nonneg _))
+  refine (div_le_div_of_nonneg_right ha.2.1 (Nat.cast_nonneg _)).trans ?_
+  rw [mul_div_right_comm]
   have hb := (offerRegret_min dep la c hk i b hm p).2
   rw [radius_eq dep la c hk b p he i] at hb
   have hc : speakers dep i ≤ univ.sup (speakers dep) := Finset.le_sup (mem_univ i)
   exact mul_le_mul (div_le_div_of_nonneg_right (Nat.cast_le.mpr hc) (Nat.cast_nonneg _))
     (le_min hb.1 hb.2) (le_max_left ..) hs
+
+/-- With no room in the forecast the sender never proposes a release.
+The same destinations remain in the policy comparison. -/
+theorem hold_of_zero (hm : 0 < c.missed) (hc : ceiling dep la c (kn := kn) = 0)
+    (p : UnifiedSpace H R) : pick (vAt p) = (none,0) := by
+  rcases choose_spec dep la c hk b p with ⟨ha,hz⟩ | ⟨he,i,_,hp,_⟩
+  · exact Prod.ext ha hz
+  have hf := forecast_le dep la c hk b hm p
+  rw [opportunity,ite_eq_left he,hc] at hf
+  exact ((div_pos hp (Nat.cast_pos.mpr (Nat.zero_lt_of_lt i.isLt))).not_ge hf).elim
 
 /-- Integrate the executable forecast, including packet availability. -/
 def allowance : ℝ≥0∞ :=
@@ -432,7 +615,8 @@ theorem allowance_le_propagation (hm : 0 < c.missed) (i : Fin R) (pairs : ℕ) :
   split
   next he =>
     rw [radius_eq dep la c hk b p he i, ← ENNReal.ofReal_mul (mul_nonneg hs hp),mul_assoc]
-    exact ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_left (min_le_right ..) hs)
+    exact ENNReal.ofReal_le_ofReal ((min_le_left ..).trans
+      (mul_le_mul_of_nonneg_left (min_le_right ..) hs))
   rw [ENNReal.ofReal_zero]
   exact zero_le
 
@@ -462,12 +646,27 @@ theorem proposal_eq (p : UnifiedSpace H R) :
   rw [hx]
   rfl
 
-/-- Compare feasible causal prescriptions only. Each may keep the
-current decision or take the proposed release. Future controls are
-reoptimized on both sides. Nothing assumes every switch is feasible. -/
+/-- Compare holding against every single scheduled destination on
+the joint decline event. The menu is independent of the forecast,
+including when the forecast recommends holding. -/
+def inMenu (p : UnifiedSpace H R) (a : CodedAction H (AlgMsg H R ℝ)) : Prop :=
+  a = (current).val dep.sender (vAt p) ∨
+    eligible dep la c hk b p ∧ ∃ i, scheduled dep la c hk b i p = true ∧
+      a = (admissionAlternative dep la c kn i (vAt p)).1
+
+theorem proposal_mem (p : UnifiedSpace H R) :
+    inMenu dep la c hk b p (proposal dep la c hk b p) := by
+  rw [proposal_eq]
+  rcases choose_spec dep la c hk b p with ⟨ha,_⟩ | ⟨he,i,hi,_,hs,_⟩
+  · rw [ha]
+    exact Or.inl rfl
+  rw [hi]
+  exact Or.inr ⟨he,i,hs,rfl⟩
+
+/-- Only feasible causal prescriptions may choose from the menu.
+Both sides may reoptimize their future controls. -/
 def allowed (τ : Policy dep la c kn) : Prop :=
-  before dep la c hk b τ ∧ ∀ p, τ.val dep.sender (vAt p) =
-    (current).val dep.sender (vAt p) ∨ τ.val dep.sender (vAt p) = proposal dep la c hk b p
+  before dep la c hk b τ ∧ ∀ p, inMenu dep la c hk b p (τ.val dep.sender (vAt p))
 
 def releaseValue : ℝ≥0∞ :=
   ⨅ τ, ⨅ _ : allowed dep la c hk b τ, price dep la c L n τ.val
@@ -591,35 +790,148 @@ def predictor (hm : 0 < c.missed) (e : ℝ≥0) : Prediction dep la c hk b where
       unfold opportunity
       split
       · exact le_rfl
-      exact mul_nonneg (share_bounds dep).1 (le_min (le_max_left ..) (mul_nonneg
-        (mul_nonneg (peerPrice_nonneg R c) hk.syncRisk_nonneg) (sq_nonneg _))))
+      exact ceiling_nonneg dep la c hk)
 
-/-- Compare the forecast against the complete paired rollout, then
-subtract irreducible conditional variance. Only excess prediction
-error can increase this part of the sender charge. -/
+/-- A zero forecast leaves the entire cost of declining in the
+posterior error. The comparator does not collapse to holding. -/
+theorem releaseLoss_of_zero (hm : 0 < c.missed) (hc : ceiling dep la c (kn := kn) = 0)
+    (e : ℝ≥0) : releaseLoss dep la c hk b L n = surprise dep la c hk b L n e := by
+  have ha := allowance_le dep la c hk b hm
+  rw [hc,ENNReal.ofReal_zero] at ha
+  obtain ⟨lo,hi⟩ := release_bounds dep la c hk b L n e
+  rw [nonpos_iff_eq_zero.mp ha, mul_zero,add_zero] at hi
+  exact le_antisymm hi lo
+
+/-- Best prediction of a particular continuation's saving subject to
+the amount already budgeted. This is a posterior benchmark only. -/
+def cappedBayes (hm : 0 < c.missed) (e : ℝ≥0) (π τ : Policy dep la c kn) :
+    Prediction dep la c hk b where
+  readout p := min ((bayes dep la c L n hk b π τ).readout p) (prediction dep la c hk b e p)
+  observable := by
+    let _ : MeasurableSpace (UnifiedSpace H R) := information dep la c hk b
+    exact (bayes dep la c L n hk b π τ).observable.inf (predictor dep la c hk b hm e).observable
+  square := (bayes dep la c L n hk b π τ).square.inf (predictor dep la c hk b hm e).square
+
+/-- The cap constrains only the fitted value, not the paired rollout.
+Excess squared risk is precisely the second moment of underprediction. -/
+theorem cappedBayes_mse (hm : 0 < c.missed) (e : ℝ≥0) (π τ : Policy dep la c kn) :
+    let d := difference dep la c L n π τ
+    let z := (bayes dep la c L n hk b π τ).readout
+    mse d (cappedBayes dep la c hk b L n hm e π τ).readout - mse d z =
+      ∫ p, (max (z p - prediction dep la c hk b e p) 0) ^ 2 ∂unifiedMeasure := by
+  intro d z
+  rw [bayes_mse dep la c L n hk b π τ,add_sub_cancel_left]
+  unfold mse
+  refine integral_congr_ae (Eventually.of_forall fun p => ?_)
+  change (z p - min (z p) (prediction dep la c hk b e p)) ^ 2 =
+    (max (z p - prediction dep la c hk b e p) 0) ^ 2
+  rcases le_total (z p) (prediction dep la c hk b e p) with h|h
+  · rw [min_eq_left h,sub_self,max_eq_right (sub_nonpos.mpr h)]
+  rw [min_eq_right h,max_eq_left (sub_nonneg.mpr h)]
+
+theorem cappedBayes_best (hm : 0 < c.missed) (e : ℝ≥0) (π τ : Policy dep la c kn)
+    (f : Prediction dep la c hk b) (hf : ∀ p, f.readout p ≤ prediction dep la c hk b e p) :
+    let d := difference dep la c L n π τ
+    mse d (cappedBayes dep la c hk b L n hm e π τ).readout ≤ mse d f.readout := by
+  intro d
+  let z := bayes dep la c L n hk b π τ
+  let m := predictor dep la c hk b hm e
+  rw [← sub_le_sub_iff_right (mse d z.readout),cappedBayes_mse,
+    bayes_mse dep la c L n hk b π τ f, add_sub_cancel_left]
+  have hg := (z.square.sub m.square).pos_part
+  refine integral_mono hg.integrable_sq (z.square.sub f.square).integrable_sq fun p => ?_
+  rw [← sq_abs (z.readout p - f.readout p)]
+  exact pow_le_pow_left₀ (le_max_right ..)
+    (max_le ((sub_le_sub_left (hf p) _).trans (le_abs_self _)) (abs_nonneg _)) _
+
+omit pop [Fintype H] [TimingSupport pop] [DecidableEq H] in
+private theorem rare_mean {Ω : Type} [MeasurableSpace Ω] {μ : Measure Ω} [IsProbabilityMeasure μ]
+    {g : Ω → ℝ} (hg : MemLp g 2 μ) (hpos : ∀ p, 0 ≤ g p)
+    {A : Set Ω} (ha : MeasurableSet A) (hz : ∀ p, p ∉ A → g p = 0) :
+    (∫ p, g p ∂μ) ≤ Real.sqrt (μ.real A) * Real.sqrt (∫ p, g p ^ 2 ∂μ) := by
+  let f := A.indicator (1 : Ω → ℝ)
+  have hf : MemLp f 2 μ := (memLp_const (1 : ℝ)).indicator ha.nullMeasurableSet
+  have h₀ : ∀ p, 0 ≤ f p := fun p => Set.indicator_nonneg (fun _ _ => zero_le_one) _
+  have hp : (fun p => f p * g p) = g := by
+    funext p
+    by_cases h : p ∈ A
+    · rw [show f p = 1 from Set.indicator_of_mem h _,one_mul]
+    rw [hz p h,mul_zero]
+  have hq : (fun p => f p ^ 2) = f := by
+    funext p
+    by_cases h : p ∈ A
+    · rw [show f p = 1 from Set.indicator_of_mem h _,one_pow]
+    rw [show f p = 0 from Set.indicator_of_notMem h _,sq,zero_mul]
+  have bound := integral_mul_le_Lp_mul_Lq_of_nonneg (μ := μ) Real.HolderConjugate.two_two
+    (Eventually.of_forall h₀) (Eventually.of_forall hpos)
+    (by rw [ENNReal.ofReal_ofNat]; exact hf) (by rw [ENNReal.ofReal_ofNat]; exact hg)
+  simp only [Real.rpow_two,hp,hq,← Real.sqrt_eq_rpow] at bound
+  rw [show (∫ p, f p ∂μ) = μ.real A from integral_indicator_one ha] at bound
+  exact bound
+
+/-- Only histories where the posterior improvement exceeds the
+budget contribute. Keep both their mass and the excess risk of the
+best predictor below that budget. -/
+def shortfall (hm : 0 < c.missed) (e : ℝ≥0) (π τ : Policy dep la c kn) : ℝ≥0∞ :=
+  let d := difference dep la c L n π τ
+  let z := (bayes dep la c L n hk b π τ).readout
+  let a := {p | prediction dep la c hk b e p < z p}
+  ENNReal.ofReal (Real.sqrt (unifiedMeasure.real a) *
+    Real.sqrt (mse d (cappedBayes dep la c hk b L n hm e π τ).readout - mse d z))
+
+theorem error_le_shortfall (hm : 0 < c.missed) (e : ℝ≥0) (π τ : Policy dep la c kn) :
+    errorCharge dep la c hk b e (bayes dep la c L n hk b π τ).readout ≤
+      shortfall dep la c hk b L n hm e π τ := by
+  let z := bayes dep la c L n hk b π τ
+  let m := predictor dep la c hk b hm e
+  let g (p) := max (z.readout p - m.readout p) 0
+  have hg : MemLp g 2 unifiedMeasure := (z.square.sub m.square).pos_part
+  have hp : ∀ p, 0 ≤ g p := fun _ => le_max_right ..
+  let A := {p | m.readout p < z.readout p}
+  have ha : MeasurableSet A := information_le dep la c hk b _
+    (measurableSet_lt m.observable.measurable z.observable.measurable)
+  have hr := rare_mean hg hp ha fun p h => max_eq_right (sub_nonpos.mpr (le_of_not_gt h))
+  unfold shortfall
+  dsimp only
+  rw [cappedBayes_mse]
+  refine le_trans ?_ (ENNReal.ofReal_le_ofReal hr)
+  rw [ofReal_integral_eq_lintegral_ofReal (hg.integrable (by norm_num)) (Eventually.of_forall hp)]
+  refine tsub_le_self.trans (lintegral_mono fun p => ENNReal.ofReal_le_ofReal ?_)
+  rw [← max_sub_sub_right]
+  exact max_le ((sub_nonpos.mpr (prediction_nonneg dep la c hk b e p)).trans (hp p))
+    (le_max_left ..)
+
+/-- Dropping both discounts recovers the original two-sided RMS
+estimate on the same continuations and the same local information. -/
+theorem shortfall_le_rms (hm : 0 < c.missed) (e : ℝ≥0) (π τ : Policy dep la c kn) :
+    let d := difference dep la c L n π τ
+    let z := (bayes dep la c L n hk b π τ).readout
+    shortfall dep la c hk b L n hm e π τ ≤ ENNReal.ofReal
+      (Real.sqrt (mse d (prediction dep la c hk b e) - mse d z)) := by
+  intro d z
+  have h := cappedBayes_best dep la c hk b L n hm e π τ
+    (predictor dep la c hk b hm e) (fun _ => le_rfl)
+  refine ENNReal.ofReal_le_ofReal (le_trans ?_ (Real.sqrt_le_sqrt (sub_le_sub h le_rfl)))
+  exact mul_le_of_le_one_left (Real.sqrt_nonneg _)
+    (Real.sqrt_le_one.mpr measureReal_le_one)
+
 theorem error_le_rms (hm : 0 < c.missed) (e : ℝ≥0) (π τ : Policy dep la c kn) :
     let d := difference dep la c L n π τ
     let z := (bayes dep la c L n hk b π τ).readout
     errorCharge dep la c hk b e z ≤ ENNReal.ofReal
-      (Real.sqrt (mse d (prediction dep la c hk b e) - mse d z)) := by
-  intro d z
-  let f := predictor dep la c hk b hm e
-  let g := fun p => |z p - f.readout p|
-  have hg : MemLp g 2 unifiedMeasure :=
-    ((bayes dep la c L n hk b π τ).square.sub f.square).abs
-  have hr := mean_le_rms g hg
-  have hsq : mse d (prediction dep la c hk b e) - mse d z = ∫ p, g p ^ 2 ∂unifiedMeasure := by
-    change mse d f.readout - mse d z = _
-    rw [bayes_mse dep la c L n hk b π τ f,add_sub_cancel_left]
-    simp only [g,mse,sq_abs,z]
-  rw [hsq]
-  refine le_trans ?_ (ENNReal.ofReal_le_ofReal hr)
-  rw [ofReal_integral_eq_lintegral_ofReal (hg.integrable (by norm_num))
-    (Eventually.of_forall fun _ => abs_nonneg _)]
-  refine tsub_le_self.trans (lintegral_mono fun p => ENNReal.ofReal_le_ofReal ?_)
-  rw [← max_sub_sub_right]
-  exact max_le (le_trans (sub_nonpos.mpr (prediction_nonneg dep la c hk b e p)) (abs_nonneg _))
-    (le_abs_self _)
+      (Real.sqrt (mse d (prediction dep la c hk b e) - mse d z)) :=
+  (error_le_shortfall dep la c hk b L n hm e π τ).trans
+    (shortfall_le_rms dep la c hk b L n hm e π τ)
+
+/-- Include rejected destinations and all feasible continuations.
+No assumption on the frequency of underprediction is needed. -/
+theorem surprise_le_shortfall (hm : 0 < c.missed) (e : ℝ≥0) :
+    surprise dep la c hk b L n e ≤
+      ⨆ τ, ⨆ _ : allowed dep la c hk b τ,
+        ⨅ π, ⨅ _ : afterAction dep la c hk b (current) π,
+          shortfall dep la c hk b L n hm e π τ :=
+  iSup_mono fun τ => iSup_mono fun _ => iInf_mono fun π => iInf_mono fun _ =>
+    (min_le_left ..).trans (error_le_shortfall dep la c hk b L n hm e π τ)
 
 /-- Apply the prediction comparison to the actual optimization over
 feasible policies. Its other bound, releaseLoss, telescopes across
