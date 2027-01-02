@@ -3300,11 +3300,13 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let limit := commandLimit cfg p
     let ceiling := capPrice cfg p (renewalShare p.knobs.ermRoundDur) d.previous (fun _ => limit)
     let w := p.weights
-    let price := w.missed * cfg.rate + w.tracking * d.target^2
-    let budget := commandPriceLimit R w.latency w.sync price
-    unless (best.all fun x => w.latency * x ≤ budget + 1e-8 * (1 + budget.abs)) &&
+    let grid := max 1 p.knobs.latGrid
+    let bound j := deadlineCeiling cfg p d.target (gridPoint grid p.knobs.maxLat j)
+    let budget := (List.range (grid+1)).foldl (fun acc j => min acc (bound j)) (bound 0)
+    let charge x := w.latency * x + w.tracking * (max 0 (x - d.target))^2
+    unless (best.all fun x => charge x ≤ budget + 1e-8 * (1 + budget.abs)) &&
         (d.levels.all fun x => x ≤ limit + 1e-8) do
-      throw s!"Deadline at {d.start} exceeds the zero-offer comparison"
+      throw s!"Deadline at {d.start} exceeds the individual grid bound"
     let raw := fun r : Fin R => d.raw.getD r.val 0
     let spread := gridSpread p raw
     let spreadCap := missSpreadBudget cfg p + hold
@@ -8968,14 +8970,21 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       gridSnap widen (split+drainStep widen) > max split (gridSnap widen (drainStep widen)) &&
       commandRadius cfg widen == commandRadiusCap cfg widen)
     "reject a split interval amplified by a rounded rise"
-  check (close (commandLimit cfg priced) (1 + 1/16) &&
-    close (commandLimit cfg {priced with weights := {priced.weights with sync := 0}}) 2 &&
+  let between := {edge with weights := {edge.weights with missed := 2/cfg.rate}}
+  check (close (commandLimit cfg edge) 1 &&
+    close (commandLimit cfg between) 1 &&
+    close (commandLimit cfg {between with weights := {between.weights with sync := 0}}) 1 &&
+    commandLimit cfg between < 2 && gridPoint 4 (4 : Float) 3 > 2 &&
     close (commandLimit cfg {priced with weights := {priced.weights with missed := 0}}) 0 &&
     close (commandLimit cfg {priced with weights := {priced.weights with tracking := 1}})
       priced.knobs.maxLat &&
     close (commandLimit cfg common) common.knobs.maxLat &&
     latencySeconds cfg priced < guardSeconds priced)
-    "command bounds must respect the group budget, anchor cost, and unbounded target"
+    "clip at one speaker's budget even with zero sync price, and retain the last affordable grid point"
+  check (close (deadlineCeiling cfg tie 2 (1/2)) (1 + 2.25) &&
+    close (deadlineCeiling cfg tie (1/2) 2) (2 + 2.25) &&
+    close (deadlineCeiling cfg tie (1/2) (1/2)) 1)
+    "missing early retains tracking, while a late deadline can cost more than silence"
   let noMiss := {steep with weights := {steep.weights with missed := 0}}
   check (close (commandRadius cfg free) (free.knobs.maxLat / 2) &&
     close (commandLimit cfg pair) 0 && close (commandRadius cfg pair) 0 &&

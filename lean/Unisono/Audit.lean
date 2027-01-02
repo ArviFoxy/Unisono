@@ -2409,7 +2409,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.requestFits,
     ``Unisono.Solutions.Tight.Bellman.receiptChanges,
     ``Unisono.Solutions.Tight.Bellman.receiptPrice,
-    ``Unisono.Solutions.Tight.Bellman.commandPriceLimit,
+    ``Unisono.Solutions.Tight.Bellman.deadlineCeiling,
     ``Unisono.Solutions.Tight.Bellman.commandLimit,
     ``Unisono.Solutions.Tight.Bellman.commandEnvelope,
     ``Unisono.Solutions.Tight.Bellman.latencySeconds,

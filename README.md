@@ -1943,11 +1943,16 @@ The Bellman output line compares a uniform charge per step with the
 sum of two charges. The first covers mutes and speed changes
 across a mute. The second covers speed changes on three consecutive
 plays. These are the prices before credit for covered frames.
-The latency line compares every sender proposal to requesting zero delay
-for the whole group. It shows the resulting command limit, its upper
-bound in true time and the delay charged before read errors. With positive
-tracking weight the zero-delay price depends on the target, so the
-uniform command limit stays at the configured horizon.
+The latency line shows the sender's command limit and how the receiver's
+playback guard converts it to a delay in true time. With a positive latency
+weight and zero tracking weight, the limit is the last grid deadline
+affordable at one speaker's miss price. At the Stage weights a 200 ms
+delay costs as much as silence. The last affordable grid point is 192.2 ms.
+The [proof](docs/theorems.md#pricing-the-playback-guard) caps every delay
+and the common sync reference together. This can only bring them closer.
+The limit survives holding an old command and changing it gradually.
+With positive tracking weight the proposal bound depends on the target,
+so the uniform limit across all targets stays at the configured horizon.
 
 The coordination line bounds how far the sender's chosen delays can
 spread by comparing the alternatives of giving all speakers the same

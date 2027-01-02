@@ -4395,31 +4395,68 @@ those same noisy readings. Missing crossings incur no sync, latency or
 tracking charge at that receiver.
 
 Write L for `maxLat`, R for the speaker count, s for the sync weight
-and w for the latency weight. The [command proof](../lean/Unisono/Bellman/Coordination.lean)
-first compares the forecast minimizer with giving everyone zero delay.
-At sender target T this costs at most p per speaker.
+and w for the latency weight. Let T be the sender's current target.
+For a grid deadline x, the smallest and largest possible forecast
+charges for one speaker, excluding synchronization, are
 
 ```text
 M = c.missed × rate
-p = M + c.tracking × T²
-Q(p) = min(R p, p + (R − 1) w² / (4s))   for s > 0
-Q(p) = R p                               for s = 0.
+cost(x) = w x + c.tracking × (x − T)²
+ceiling(x) = max(cost(x), M + c.tracking × max(0, T − x)²).
 ```
 
-For a proposed deadline xᵢ, its latency price w xᵢ alone cannot exceed
-the group budget R p. The second bound uses the quadratic sync cost.
-Write R w xᵢ as the sum of all latency charges plus the sum of
-w (xᵢ − xⱼ) over the other speakers. Split each difference at the common
-anchor. Completing the square against each speaker's sync charge costs
-an extra (R − 1)² w²/(4s) at speaker i and w²/(4s) at each other
-speaker. Dividing by R gives w xᵢ ≤ Q(p).
+The first corresponds to a forecast of perfect delivery. At the other
+extreme a forecast miss credits the latency and late tracking costs
+up to M. The early tracking cost remains. These bounds only use the
+range of the forecast and require no prediction accuracy.
 
-When w > 0 and the tracking weight is zero, every proposal lies below
-C = min(L, Q(M)/w). Otherwise use C = L since the target can be
-arbitrarily large or latency can be free. The sender can keep an older
+For any grid deadline z, take the last grid point y with cost(y) ≤ ceiling(z).
+It exists because z itself qualifies. Since y ≥ z, its early tracking
+charge cannot be larger, so ceiling(y) ≤ ceiling(z). At every later
+deadline even perfect delivery costs more than ceiling(z).
+Clipping every proposal and the common sync
+anchor at y cannot increase any distance to the anchor. It strictly
+improves the total score if any speaker was above y.
+The [`proposal_price_le` proof](../lean/Unisono/Bellman/Coordination.lean)
+therefore gives, for each proposed delay xᵢ and **every** z,
+
+    w xᵢ + c.tracking × max(0, xᵢ − T)² ≤ cost(y) ≤ ceiling(z).
+
+When w > 0 and c.tracking = 0, take z = 0. The last affordable grid point
+is C = `gridSnap`(min(L, M/w)), independent of the number of speakers
+and the synchronization weight. Otherwise use C = L for a uniform
+bound across targets. The sender can keep an older
 deadline, move partway to a proposal, cap an increase or limit descent.
 None of these steps can exceed the larger of the old deadline and the
 proposal. Starting at zero therefore keeps all issued commands within C.
+The comparison adds no approximation error to the sender's forecast
+minimization. The receiver proof [`delay_after_start`](../lean/Unisono/Bellman/Timing.lean)
+uses this bound on issued commands (`canonical_levels_le`) to limit the
+delay it accepts. This feeds the timing charge in
+[`settledBetween_le_playback`](../lean/Unisono/Bellman/ProbePlayback.lean)
+even if the sender keeps the same command indefinitely.
+
+At 48 kHz the `Bellman latency` line gives these Float values for the
+two profiles with positive latency weight and zero tracking weight.
+The last column includes the playout tolerance, clock stretch and
+interpolation period, before timestamp and clock estimation errors.
+
+| Profile | M/w | Previous C | Grid limit C | Delay allowance |
+|---|---:|---:|---:|---:|
+| Monitor | 1,000 ms | 1,001.2 ms | 980 ms | 992.064 ms |
+| Stage | 200 ms | 206 ms | 192.2 ms | 203.870 ms |
+
+How much would a longer buffer have helped? Repeat the
+[single-decision replay](#a-single-decision-before-the-long-hifi-gap)
+at epoch 4 for seeds 0, 1 and 2. For Stage the next higher grid indices
+were 15, 16 and 14. For Monitor they were 19, 20 and 15. Each increase
+saved misses but raised total loss. On Stage seed 0 the move from
+39.2 to 45 ms saved 39.17 misses per speaker-second while adding
+957.92 units of latency cost. Moving instead to the ceiling of 192.2 ms
+(index 31) saved 689.58 silent slots but added 611.71 skipped frames
+per speaker-second. These are changes on one playback window. The
+ceiling bounds the forecast choice and gives no guarantee of good
+playback at the ceiling.
 
 For synchronization the proof compares the raw choices with common
 deadlines in two ways. In both, H bounds
@@ -5402,24 +5439,23 @@ individual timing reduces the latency allowance from 21.16 to 21.04
 and tracking from 425.65 to 420.96. Synchronization accounts
 for 532,981.55 of the new 533,542.02 cost units/s.
 
-The table compares Float upper estimates U before and after applying
-the stationary Gaussian second moment to queue loads, packet losses
-and device reports. Both columns use the same receiver, prior and
-probe search. U and the current comparator floor F are in cost units/s.
-The lower charge for host pauses can also raise the floor from device
-lead time. S is the lower bound on the cost of silence. The ratios
-use the last U column.
+The first two Float columns compare the bound before and after using
+the stationary Gaussian second moment for queues, losses and device
+reports. The third also applies the [per-speaker grid limit](#pricing-the-playback-guard).
+All columns use the same receiver, prior and probe search. U and
+the current comparator floor F are in cost units/s. S is the lower
+bound on the cost of silence. The ratios use the last U column.
 
-| Profile | U before | U with Gaussian second moment | F | U/F | 2U/S |
-|---|---:|---:|---:|---:|---:|
-| Unit | 48,112.21 | 48,112.21 | 0.0156646 | 3,071,401.4 | 2.0057 |
-| HiFi | 544,621.00 | 533,542.02 | 0.275646 | 1,935,608.9 | 22.2420 |
-| Live | 541,168.06 | 528,414.84 | 31.3291 | 16,866.6 | 22.0283 |
-| LipSync | 801,033.70 | 787,898.94 | 0.524896 | 1,501,056.7 | 32.8455 |
-| Monitor | 633,788.85 | 622,969.95 | 751.067 | 829.4 | 25.9701 |
-| Video | 42,538,408.21 | 42,500,282.08 | 3.34377 | 12,710,280.4 | 1771.7307 |
-| Smooth | 541,176.20 | 528,422.99 | 31.3291 | 16,866.8 | 22.0286 |
-| Stage | 383,201.33 | 382,491.37 | 3,697.56 | 103.4 | 15.9451 |
+| Profile | U before | U with Gaussian second moment | U with both changes | F | U/F | 2U/S |
+|---|---:|---:|---:|---:|---:|---:|
+| Unit | 48,112.21 | 48,112.21 | 48,112.21 | 0.0156646 | 3,071,401.4 | 2.0057 |
+| HiFi | 544,621.00 | 533,542.02 | 533,542.02 | 0.275646 | 1,935,608.9 | 22.2420 |
+| Live | 541,168.06 | 528,414.84 | 528,414.84 | 31.3291 | 16,866.6 | 22.0283 |
+| LipSync | 801,033.70 | 787,898.94 | 787,898.94 | 0.524896 | 1,501,056.7 | 32.8455 |
+| Monitor | 633,788.85 | 622,969.95 | 620,849.63 | 751.067 | 826.6 | 25.8817 |
+| Video | 42,538,408.21 | 42,500,282.08 | 42,500,282.08 | 3.34377 | 12,710,280.4 | 1771.7307 |
+| Smooth | 541,176.20 | 528,422.99 | 528,422.99 | 31.3291 | 16,866.8 | 22.0286 |
+| Stage | 383,201.33 | 382,491.37 | 355,910.97 | 3,697.56 | 96.3 | 14.8370 |
 
 For Stage, the playback deadlines do not improve on `timing U`.
 Unit has no feasible list under the reserve test.
@@ -9245,10 +9281,10 @@ For the same HiFi row, the latency and tracking reductions from
 | HiFi | 87 | 8,525.30 |
 | Live | 82 | 6,989.19 |
 | LipSync | 0 | −229,313.12 |
-| Monitor | 0 | −61,432.06 |
+| Monitor | 0 | −60,213.48 |
 | Video | 0 | −42,309,168.00 |
 | Smooth | 82 | 6,981.04 |
-| Stage | 0 | −91,393.83 |
+| Stage | 0 | −87,881.76 |
 
 On the six-pair HiFi grid 87 of 280 budgets are positive. The 49
 positive scheduled margins above use a different residual. Neither
@@ -9270,8 +9306,8 @@ on the validity of the long-run bound.
 |---|---|---:|---:|
 | LipSync | Target tracking | 241,309.92 | 364.52 |
 | Video | Target tracking | 42,287,147.62 | 4,364.68 |
-| Monitor | Latency | 58,875.64 | 4,309.70 |
-| Stage | Latency | 86,307.47 | 15,713.06 |
+| Monitor | Latency | 57,857.54 | 4,309.70 |
+| Stage | Latency | 82,993.82 | 15,713.06 |
 
 These are coarse finiteness bounds. Tracking uses the extremes
 of the allowed delay interval. Latency uses the smaller of the

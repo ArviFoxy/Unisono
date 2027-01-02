@@ -1556,28 +1556,24 @@ def controllerOutputRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : Eval
   sMin (outputRate cfg.rate u c)
     (sAdd (muteAndRoughnessRate cfg.rate u c) (sMul c.roughness (smoothRoughRate cfg p)))
 
-/-- Upper bound on one speaker's latency charge when the zero deadline
-costs at most `price` per speaker. The group can spend its entire budget
-on one speaker. With positive sync price, moving away from the common
-anchor also spends part of that budget. -/
-def commandPriceLimit (count : Nat) (latency sync price : K) : K :=
-  let total := sMul (AlgScalar.ofNat count) price
-  if AlgScalar.lt s0 sync then
-    let two := sAdd s1 s1
-    let excess := sDiv (sMul (AlgScalar.ofNat (count-1)) (square latency))
-      (sMul (square two) sync)
-    sMin total (sAdd price excess)
-  else total
+/-- Largest non-sync price at the comparison deadline over all miss
+forecasts. Even a forecast of certain loss keeps the early tracking
+charge. Moving the deadline and the sync anchor down together lets
+each speaker use this bound separately. -/
+def deadlineCeiling (cfg : AlgConfig H R K) (p : DerivedParams K) (target level : K) : K :=
+  let w := p.weights
+  let timing := sAdd (sMul w.latency level) (sMul w.tracking (square (sSub level target)))
+  let early := sMul w.tracking (square (sMax s0 (sSub target level)))
+  sMax timing (sAdd (forecastMissPrice cfg p) early)
 
-/-- Bound every command, including a retained older deadline. A positive
-tracking price makes the zero offer depend on an unbounded target. In
-that case the uniform comparison keeps the configured horizon.
-At zero delay the capped miss charge never exceeds silence. -/
+/-- With no tracking charge, each proposed delay must fit one
+speaker's miss budget. Round that budget down on the actual grid
+before propagating it through holds and fractional descents.
+With tracking the target can be unbounded across decisions. -/
 def commandLimit (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let w := p.weights
   if AlgScalar.lt s0 w.latency && AlgScalar.le w.tracking s0 then
-    let bound := commandPriceLimit R w.latency w.sync (sMul w.missed cfg.rate)
-    sMin p.knobs.maxLat (sDiv bound w.latency)
+    gridSnap p (sMin p.knobs.maxLat (sDiv (forecastMissPrice cfg p) w.latency))
   else p.knobs.maxLat
 
 /-- At opening the sender pays the opening price. On subsequent
