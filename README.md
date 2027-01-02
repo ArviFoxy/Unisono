@@ -1820,7 +1820,36 @@ toward both interventions on one draw, so do not add their gains.
 The [timer comparison](docs/theorems.md#pricing-the-option-to-wait)
 accounts for the opportunity to act later.
 
-Use `--price-rise N` to test a common delay increase, or
+With `--windows --trace-levels`, `higherCount` gives the number of
+shared grid deadlines strictly above every issued delay. The alternative
+can be higher even while the live command is draining. Index zero
+keeps the issued command. The comparison uses the spread about the
+actual mean delay, so two identical fractional delays have zero spread.
+
+* `higherPick` maximizes the sender's forecast after timing and motion
+  costs. `higherPred` is its predicted saving per speaker-second.
+* `higherBest` and `higherNet` repeat the search with the fractions
+  of eligible requests observed on the original run. `higherRegret`
+  is the extra saving over the forecast choice. A pending test at
+  the largest deadline leaves the round unresolved.
+* `higherGrossBest` and `higherGross` ignore the change in motion
+  cost. Subtracting `higherMove` gives `higherAtGross`, the saving
+  at that same deadline after pricing the transition and retained delay.
+
+The [Lean comparison](docs/theorems.md#higher-deadlines-during-a-descent)
+separates avoidable forecast error from the advantage of seeing future
+arrivals. In [64 fourth-review replays](docs/theorems.md#does-a-higher-deadline-improve-playback),
+the extra search using the sender's forecast proposed nine increases.
+Four lowered actual playback cost and five raised it. The search
+remains a diagnostic. The effect on subsequent playback still needs a
+full-prior bound.
+
+These comparisons hold delivery and callback evidence fixed. To measure
+all five playback costs, use `--price-higher N J` to replay grid index
+`J` at epoch `N`. The fork keeps the issued command if the deadline
+is too low. A deadline chosen after seeing the round uses hindsight.
+
+Use `--price-rise N` to test a small increase to a held schedule, or
 `--price-admission B R` to reverse the admission decision for
 the host of speaker `R` at capture block `B`. Only that handover's
 ready bit changes. Later decisions use the observations they receive

@@ -3226,6 +3226,156 @@ Stage had no changed deadlines. The 18 unresolved rounds are unscored.
 These counts describe a finite replay with shared seeds. They estimate
 neither the missed-sample rate nor the avoidable part of the regret.
 
+#### Higher deadlines during a descent
+
+[Timer.Deadlines](../lean/Unisono/Bellman/Higher.lean) compares the
+issued schedule with all common grid deadlines strictly above every
+issued level. A proposal can be available while the controller is
+reducing delay and the earlier test for a small increase to a held
+schedule has no room. Index zero keeps the original schedule. `actions` identifies
+the modified transmission in `stepHost`. The packet and send decisions
+at the timer stay fixed. Later decisions can change.
+
+For a schedule with levels L, [Higher.bill](../lean/Unisono/Bellman/PlaybackKernel.lean)
+adds the variance of L times the synchronization weight, weighted mean
+latency and squared target tracking charges, the sender's motion price per speaker,
+and the mean price of unavailable blocks. The variance uses the
+continuous mean. Equal fractional levels therefore have zero spread.
+The motion price includes filling the buffer and carrying the extra
+delay. Estimates of the true speed changes, missed samples and
+timing during that transition can be wrong.
+
+`forecast` takes the service prices from the controller's retained
+report table. `replay` uses the fraction of blocks that failed the packet
+and callback test at each deadline on the original run. In both cases
+subtract the candidate bill from the issued bill. The evaluator's
+search uses these signed differences. A pending packet or callback
+can leave the comparison unresolved through the end of the replay.
+The formal comparison takes an arbitrary block count n and a complete
+world trajectory.
+
+Let M be the miss weight times the nominal frame rate. Let Yⱼ be the
+replay saving clipped to [−M, M], zero off a timer commitment. Let Qⱼ
+be its conditional mean given the two retained sender states. The index
+i maximizes the forecast F and j maximizes Q. `best_allowed` proves
+that choosing j attains the greatest expected clipped saving among all
+choices using the same retained information. It makes no assumption
+of independent speakers or independent arrivals. The conditional
+means are mathematical quantities. The sender cannot read them.
+
+```text
+Qⱼ − Qᵢ = (Qⱼ − Fⱼ) − (Qᵢ − Fᵢ) − (Fᵢ − Fⱼ)
+E[max Y] − E[Yᵢ] = E[Qⱼ − Qᵢ] + (E[max Y] − E[Yⱼ])
+```
+
+`estimation_eq` retains the signed correction after paying the forecast
+margin. `replay_split` proves both terms on the right of the second line
+are nonnegative. The second is the value of observing future service
+before selecting a deadline. The same deadline search on observed
+fractions gives a hindsight comparison only. The printed gains are
+unclipped, and the replay cannot evaluate the conditional means.
+
+For the actual Bellman comparison let V be the optimal continuation
+price with this timer decision fixed to the issued command. Each
+alternative policy must implement its choice x from retained information
+on the entire prior. Its actual five-objective price P includes all
+subsequent actions. The unpaid part of V − P after crediting the
+positive part of e E[Yₓ] enters `continuation`, where e is the symbolic
+exposure. This keeps the error from clipping, future decisions and
+changing the original requests. The best expected service credit is
+e E[Yⱼ]. `charge_split` removes exactly e (E[max Y] − E[Yⱼ]) from a
+hindsight allowance with the same continuation term.
+
+`between_le_higher` substitutes that charge into `betweenLoss` after the
+receiver debit. It retains the other messages and actions outside this
+search. With the existing normalization of exposures, `budget_bounds`
+bounds the accumulated credit by αM and `regret_budget` bounds the
+forecast error plus the value of future information by 2αM, uniformly
+in the horizon and grid size. `excess_le_higher` carries the comparison
+to the full prior and all admissible competitors. These ceilings are
+coarse. The continuation term still involves optimal policy prices.
+Neither this result nor the replay proves a small optimality gap.
+
+##### A single decision before the long HiFi gap
+
+Run the following commands from the repository root after building
+`unified-eval`. The first records the forecast and prices all deadlines
+on the original requests. Each pass through the loop changes one
+decision on the same sampled world.
+
+```sh
+eval_bin=lean/.lake/build/bin/unified-eval
+set -- --proof-prior --profile HiFi --seed 0 --runs 1 --warm 40 --history 0 --seconds 12 --drain 3
+"$eval_bin" "$@" --windows --trace-levels
+for j in $(seq 68 100)
+do
+    "$eval_bin" "$@" --price-higher 4 "$j"
+done
+```
+
+The 40.029439 s review issued 914.472 ms to both speakers. The previous
+two-command comparison offered the same command. Of the 33 higher
+deadlines, 24 lowered the five-cost loss and nine raised it. The best
+one on this draw was 1,036.8 ms. The forecast gave it −601.36 units
+per speaker-second. Replacing the forecast with the eligible fractions
+added 1,436.58, giving +835.21 for the coming round. Ignoring the change
+in motion price would have selected 1,692.8 ms, whose gross +3,906.05
+became −598.06 after pricing the move. The following changes in loss
+use the entire 12-second scoring window and actual receiver playback.
+
+| Shared deadline (ms) | Misses, both speakers | Longest silence (slots) | Pair RMS (ms) | Saving per speaker-second |
+| ---: | ---: | ---: | ---: | ---: |
+| 914.472 issued | 77,301 | 60,326 | 0.640 | 0 |
+| 1,036.8 | 63,783 | 50,915 | 0.654 | 538.73 |
+| 1,692.8 | 73,995 | 37,000 | 0.661 | −70.79 |
+| 2,000 | 103,476 | 51,747 | 0.763 | −1,414.10 |
+
+The 1,036.8 ms decision saved 563.25 in misses. Extra tracking cost
+was 22.90, latency 1.34, synchronization 0.28 and roughness under 0.001.
+At 1,692.8 ms the tracking cost alone increased by 199.30, more than
+the 137.75 saving in misses. At 2,000 ms
+all 103,476 missed slots were attributed to timing, with zero attributed
+to undelivered audio. Misses include skipped frames. The longest silence
+is a diagnostic.
+
+Across seeds 0 through 7 on all eight profiles there were 320 reviews,
+five with no higher common deadline and 63 with incomplete follow-up.
+Of the 252 resolved comparisons, a higher level improved the price on
+28 original request traces. The forecast missed 17 such increases,
+favored 19 increases where the issued command won, and chose a different
+increase in four more cases. All profiles share the same unmeasured
+prior and seeds. These counts do not establish how much of the forecast
+error was predictable.
+
+##### Does a higher deadline improve playback?
+
+Repeat the same command with each profile and seed at epoch 4. This
+review falls just after the start of scoring in all 64 runs. For each
+nonzero `higherPick` and `higherBest`, replay the index separately
+with `--price-higher 4 J`. The 21 distinct changes span 17 decisions.
+The evaluator checked agreement of playback before the change and the
+same output slot counts afterward. A choice of zero makes no change.
+
+| How the index was chosen | Increases | Lower actual loss | Higher actual loss | Range of actual savings per speaker-second |
+| --- | ---: | ---: | ---: | ---: |
+| Forecast from sender memory | 9 | 4 | 5 | −218.88 to +7.79 |
+| Original receipts and callbacks with hindsight | 12 | 11 | 1 | −35.75 to +2,350.74 |
+
+Each row selects its own increases. The profiles place different
+prices on the objectives, and an average across them would obscure
+that difference. The forecasts here rank changes to the command the
+controller already issued. The live controller does not run this
+additional search.
+
+On LipSync seed 5, the original requests favored raising the delay
+from 151.533 ms to 156.8 ms. The unavailable-block price fell by
+190.62 per speaker-second in the coming round. Over actual playback in
+the 12-second window, misses fell from 4,830 to 4,577, saving only
+10.54 per speaker-second. Tracking cost rose by 46.26. The weighted
+loss increased by 35.75. Extra blocks that meet the deadline need
+not rescue a comparable number of output samples. This discrepancy
+remains in the continuation term even with perfect receipt forecasts.
+
 #### Pricing the option to wait
 
 Fix the same two commands and the same switching rules as in

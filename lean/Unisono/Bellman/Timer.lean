@@ -927,7 +927,7 @@ private theorem unpaid_le (timing : Bool) (eligible : Policy dep la c kn → Pro
     (U) timing eligible ≤ (V) eligible :=
   iInf_mono fun _ => iInf_mono fun _ => tsub_le_self
 
-private theorem components_eq (timing : Bool) (off : Policy dep la c kn → Prop)
+theorem components_eq (timing : Bool) (off : Policy dep la c kn → Prop)
     (lo : ∀ τ, (F) τ → off τ) (hi : ∀ τ, off τ → (A) τ) :
     components dep la c hk b L n timing off ((V) (F) - (V) off) =
       remainingBetween dep la c L n hk timing b := by

@@ -240,7 +240,7 @@ private theorem measurable_list_foldl_id {step : γ → α → γ} (init : γ)
     measurable_const measurable_id
 
 omit [MeasurableSpace α] in
-private theorem measurable_list_foldl_const {step : β → γ → α → γ} {init : β → γ} (l : List α)
+theorem measurable_list_foldl_const {step : β → γ → α → γ} {init : β → γ} (l : List α)
     (hstep : ∀ a, Measurable fun p : β × γ => step p.1 p.2 a) (hinit : Measurable init) :
     Measurable fun x => l.foldl (fun acc a => step x acc a) (init x) := by
   induction l generalizing init with
@@ -418,7 +418,7 @@ private theorem measurable_pushBounded {cap : ℕ} {x : β → α} {xs : β → 
   exact measurable_list_drop' hys
     ((Measurable.of_discrete (f := fun n : ℕ => n - cap)).comp (measurable_list_length hys))
 
-private theorem measurable_assocGet {κ : Type} [DecidableEq κ] [Countable κ]
+theorem measurable_assocGet {κ : Type} [DecidableEq κ] [Countable κ]
     [MeasurableSpace κ] [DiscreteMeasurableSpace κ]
     {m : β → List (κ × α)} {k : β → κ} {d : β → α}
     (hm : Measurable m) (hk : Measurable k) (hd : Measurable d) :
@@ -745,7 +745,7 @@ private theorem measurable_algState_g1 :
   Measurable.mono (comap_measurable _) (le_trans (le_trans (le_trans (le_trans (le_trans
     le_sup_left le_sup_left) le_sup_left) le_sup_left) le_sup_left) le_rfl) le_rfl
 
-private theorem measurable_algState_g2 :
+theorem measurable_algState_g2 :
     Measurable fun s : AlgState H R ℝ =>
       (s.capRing, s.capCount, s.capOrigin, s.hasCapOrigin, s.lastTarget) :=
   Measurable.mono (comap_measurable _) (le_trans (le_trans (le_trans (le_trans
@@ -768,7 +768,7 @@ theorem measurable_epochId :
     Measurable fun s : AlgState H R ℝ => s.epochId :=
   measurable_algState_g4.snd.snd.snd.snd.fst
 
-private theorem measurable_algState_g5 :
+theorem measurable_algState_g5 :
     Measurable fun s : AlgState H R ℝ =>
       (s.curRoundStats, s.roundHist, s.levels, s.lastPlayed, s.pend, s.fecPar, s.dstNacks) :=
   Measurable.mono (comap_measurable _) (le_trans le_sup_right le_sup_left) le_rfl
@@ -2125,7 +2125,7 @@ private theorem measurable_chooseBayesErm_core (gN : ℕ) (maxLat missPen : ℝ)
         (fun m => hbest r (gridPoint gN maxLat m)) (measurable_fst.comp hbestM)
     exact (Measurable.of_discrete (f := gridPoint gN maxLat)).comp (measurable_fst.comp hsel)
 
-private theorem measurable_gridFloorIdx (latGrid : ℕ) (maxLat : ℝ) {L : β → ℝ}
+theorem measurable_gridFloorIdx (latGrid : ℕ) (maxLat : ℝ) {L : β → ℝ}
     (hL : Measurable L) :
     Measurable fun x => gridFloorIdx latGrid maxLat (L x) := by
   unfold gridFloorIdx
@@ -2256,7 +2256,7 @@ private theorem measurable_jumpPriceAt [WorldPrior ℝ] (cfg : AlgConfig H R ℝ
     exact measurable_const.min hb
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
-private theorem measurable_motionPrice [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem measurable_motionPrice [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
     (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
     Measurable fun x => motionPrice cfg p (prev x) (lv x) :=

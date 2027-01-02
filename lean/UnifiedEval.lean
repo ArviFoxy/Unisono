@@ -3579,6 +3579,95 @@ private def firstRequest (calls : RequestLog) (arrival : Float) (frame : Nat) : 
       if frameHeld held frame then return some t
     return none
 
+/-- Earliest eligible grid index. Running the exact deadline tests
+avoids subtracting the reserved callback interval at a tie. -/
+private def firstEligible (g : Nat) (fits : Nat → Bool) : Nat := Id.run do
+  let mut lo := 0
+  let mut hi := g+1
+  while lo < hi do
+    let mid := (lo+hi)/2
+    if fits mid then hi := mid else lo := mid+1
+  return lo
+
+/-- One histogram for all candidate deadlines. A missing packet or
+request whose last test has not expired leaves the round unresolved. -/
+private def eligibleCounts (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (next n : Nat) (limit : Float) (cap : Timeline) (first : FirstReceipts)
+    (calls : Array RequestLog) : Option (Array (Array Nat)) := do
+  guard (next+n ≤ cap.starts.size)
+  let g := max 1 p.knobs.latGrid
+  let level := gridPoint g p.knobs.maxLat
+  let mut rows := #[]
+  for r in List.finRange R do
+    let mut bins := Array.replicate (g+1) 0
+    for b in [next:next+n] do
+      let start := cap.starts[b]!
+      let delay := physicalDelay cfg p r start
+      match first[((cfg.host r).val,b)]? with
+      | none => guard (level g < delay limit)
+      | some t =>
+        if delay t ≤ level g then
+          match firstRequest calls[r.val]! t (b*cfg.capBlock) with
+          | none => guard (!requestFits cfg p r start limit (level g))
+          | some atT =>
+            let fits := fun j => delay t ≤ level j && requestFits cfg p r start atT (level j)
+            let j := firstEligible g fits
+            if j ≤ g then bins := bins.modify j (· + 1)
+    for j in [:g] do bins := bins.set! (j+1) (bins[j]! + bins[j+1]!)
+    rows := rows.push bins
+  return rows
+
+/-- Reuse the current forecast and the actual cost of the proposed
+command in the timer comparison. Rates are per speaker-second. -/
+private def higherForecast (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (old st : AlgState (Fin H) R Float) : Nat → Higher.Bill Float :=
+  let rows := timerRows cfg p old st
+  let cost := fun r : Fin R => fun j =>
+    forecastMissPrice cfg p * (rows.getD r.val []).getD j 1
+  fun j => Higher.bill cfg p old.levels (Higher.levels p st.levels j) st.lastTarget cost
+
+/-- Compare every strictly higher shared deadline with the posted
+command. Reprice service only, holding the requests and subsequent
+motion price fixed. A separate fork measures actual playback. -/
+private def higherTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (old st : AlgState (Fin H) R Float) (limit : Float) (cap : Timeline)
+    (first : FirstReceipts) (calls : Array RequestLog) : Except String String := do
+  let g := max 1 p.knobs.latGrid
+  let n := max 1 (ceilSlots (p.knobs.ermRoundDur / cfg.blockDur))
+  let indices := List.range (g+1)
+  let active := indices.filter (Higher.eligible p st.levels)
+  if active.isEmpty then return " higherCount=0"
+  let level := gridPoint g p.knobs.maxLat
+  let forecast := higherForecast cfg p old st
+  let issued := forecast 0
+  let pred := fun j => issued.total - (forecast j).total
+  let chosen := Higher.best g pred
+  let info := s!" higherCount={active.length} higherPick={chosen} higherPred={pred chosen}"
+  let some hits := eligibleCounts cfg p st.capCount n limit cap first calls |
+    return info ++ " higherNet=unresolved"
+  let cost := fun r : Fin R => fun j =>
+    receiptPrice cfg p st.lastTarget j * (n-hits[r.val]![j]!).toFloat/n.toFloat
+  let book := fun j => Higher.bill cfg p old.levels (Higher.levels p st.levels j) st.lastTarget cost
+  let base := book 0
+  let gain := fun j => base.total - (book j).total
+  let gross := fun j => gain j + ((book j).motion - base.motion)
+  let best := Higher.best g gain
+  let free := Higher.best g gross
+  let net := gain best
+  let regret := net - gain chosen
+  let correction := (gain best - pred best) - (gain chosen - pred chosen)
+  let margin := pred chosen - pred best
+  let tol := 1e-8 * (1 + base.total.abs + issued.total.abs + (book chosen).total.abs + (forecast best).total.abs)
+  unless indices.all (fun j => gain j ≤ net && pred j ≤ pred chosen && gross j ≤ gross free) &&
+      net.isFinite && (pred chosen).isFinite && 0 ≤ net && 0 ≤ margin && 0 ≤ regret &&
+      (regret - (correction - margin)).abs ≤ tol do
+    throw "Higher deadline comparison lost the forecast margin"
+  return info ++ s!" higherBest={best} higherNet={net} higherRealizedPick={gain chosen}" ++
+    s!" higherMargin={margin} higherCorrection={correction} higherRegret={regret}" ++
+    s!" higherGrossBest={free} higherGross={gross free} higherMove={(book free).motion - base.motion}" ++
+    s!" higherAtGross={gain free} higherGrossMs={1000 * level free}" ++
+    s!" higherTiming={(book free).timing - base.timing} higherUnavailable={base.unavailable - (book free).unavailable}"
+
 structure CallbackPrice where
   gain : Float
   unavailable : Float
@@ -4834,6 +4923,7 @@ private def holdExposure (w : Window) (start period survival : Float) : Float :=
 inductive PriceRequest where
   | epoch (n : Nat)
   | rise (n : Nat)
+  | higher (epoch index : Nat)
   | admission (block speaker : Nat)
   deriving BEq
 
@@ -4850,12 +4940,13 @@ structure RiseAudit where
 
 inductive SenderChoice where
   | levels (issued proposed : List Float) (gain margin : Float) (review : BufferReview Float)
+  | higher (issued proposed : List Float) (forecast : Float)
   | rise (issued proposed : List Float) (room step linear quadratic gain : Float) (audit : RiseAudit)
   | admission (ready : Bool) (radius margin switchUpper interval error : Float)
   deriving BEq
 
 def SenderChoice.changed : SenderChoice → Bool
-  | .levels issued proposed .. | .rise issued proposed .. => issued != proposed
+  | .levels issued proposed .. | .rise issued proposed .. | .higher issued proposed .. => issued != proposed
   | .admission .. => true
 
 /-- Log the decision independently of its outcome. The physical time is
@@ -5161,11 +5252,21 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let mut st := issued
     let mut act := action
     let rise := request == some (.rise issued.epochId)
-    if h == cfg.sender && (rise || request == some (.epoch issued.epochId)) &&
+    let higher := match request with
+      | some (.higher epoch j) => if epoch == issued.epochId then some j else none
+      | _ => none
+    if h == cfg.sender && (higher.isSome || rise || request == some (.epoch issued.epochId)) &&
         timerCommitted states[h] issued then
       unless obs matches .timer do throw "An epoch changed outside a timer"
       unless visit.isNone do throw "Sender committed the same epoch twice"
-      let (levels,choice) ← if rise then do
+      let (levels,choice) ← if let some j := higher then do
+          let levels := Higher.levels params issued.levels j
+          let forecast := higherForecast cfg params states[h] issued
+          let gain := (forecast 0).total - (forecast j).total
+          unless j ≤ max 1 params.knobs.latGrid && gain.isFinite do
+            throw "Invalid higher deadline index or price"
+          pure (levels,SenderChoice.higher (issued.levels.map Prod.snd) (levels.map Prod.snd) gain)
+        else if rise then do
           let (start,hold) := riseParts cfg params states[h] issued
           let rounds := holdRounds params
           let q := start.extend hold rounds
@@ -5448,7 +5549,10 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         if traceLevels then
           if windows && timerCommitted states[h] st then
             checks := checks.push (decisions.size,
-              scoreTimerDelivery cfg params states[h] st limit world.cap.line)
+              fun first calls => do
+                let pair ← scoreTimerDelivery cfg params states[h] st limit world.cap.line first calls
+                let higher ← higherTrace cfg params states[h] st limit world.cap.line first calls
+                pure (pair ++ higher))
           decisions := decisions.push (levelTrace cfg params t states[h] st ++
             s!" latestBlock={latest} kept={kept} targetErrorMs={1000 * (st.lastTarget - target)}")
         if windows then
@@ -8061,6 +8165,21 @@ private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams
   let reports := (decisionStats short ready rolled 0).total
   let charged := reportRounding cfg short 0 reports
   let distinct := {rolled with levels := [(0,0),(1,kn.maxLat/2)]}
+  let top := max 1 short.knobs.latGrid
+  let full := Higher.levels short distinct.levels top
+  let low := Higher.levels short full top
+  let a := Higher.bill cfg short ready.levels full 0 (fun _ _ => 0)
+  let b := Higher.bill cfg short ready.levels full 0 (fun _ _ => 2)
+  let half : List (Fin 2 × Float) := [(0,kn.maxLat/2),(1,kn.maxLat/2)]
+  let eq := Higher.bill cfg short ready.levels half (kn.maxLat/2) (fun _ _ => 0)
+  check (full == [(0,short.knobs.maxLat),(1,short.knobs.maxLat)] && low == full &&
+      !Higher.eligible short full top && Higher.levels short distinct.levels 0 == distinct.levels &&
+      close (b.total-a.total) 2 && close eq.timing (short.weights.latency * (kn.maxLat/2)) &&
+      firstEligible 4 (fun j => 3 ≤ j) == 3 && firstEligible 4 (fun _ => false) == 5 &&
+      firstEligible 4 (fun _ => true) == 0 &&
+      Higher.best 2 (fun j => if j == 1 then (1 : Float) else 0) == 1 &&
+      Higher.best 2 (fun _ => (0 : Float)) == 0)
+    "higher deadlines share one price, reject a tie, and search inclusive service boundaries"
   let halfBin := gridPoint (max 1 kn.latGrid) kn.maxLat 1 / 2
   check (0 < halfBin && 0 < charged && timerRounding cfg short ready rolled rolled.levels == 0 &&
       timerRounding cfg short ready distinct replacement == charged &&
@@ -10471,6 +10590,11 @@ def parseOptions (o : Options) : List String → Except String Options
   | "--limits-only" :: xs => parseOptions { o with windows := true, limitsOnly := true } xs
   | "--windows" :: xs => parseOptions { o with windows := true } xs
   | "--trace-levels" :: xs => parseOptions { o with traceLevels := true } xs
+  | "--price-higher" :: epoch :: index :: xs => do
+    let some a := epoch.toNat? | throw "Expected a timer epoch"
+    let some j := index.toNat? | throw "Expected a deadline index"
+    if a == 0 || j == 0 || o.priceRequest.isSome then throw "Choose one positive timer epoch and grid index"
+    parseOptions { o with priceRequest := some (.higher a j) } xs
   | "--price-epochs" :: first :: last :: xs => do
     let some a := first.toNat? | throw "Expected a first sender epoch"
     let some b := last.toNat? | throw "Expected a last sender epoch"
@@ -12099,6 +12223,7 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
   let (tag,what) := match request with
     | .epoch n => ("EpochPrice",s!"epoch={n}")
     | .rise n => ("RisePrice",s!"epoch={n}")
+    | .higher n j => ("HigherPrice",s!"epoch={n} grid={j}")
     | .admission b r => ("AdmissionPrice",s!"handover={b} speaker={r}")
   for (t,i) in ts.zipIdx do
     let info := match t.visit with
@@ -12118,6 +12243,8 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
             s!"altTiming={(gaps.map fun g : OutputGaps => g.causes.timing).sum} altSkipped={(gaps.map OutputGaps.skipped).sum} " ++
             s!"altPairSeconds={alt.pairSeconds} altPairRmsMs={rms}"
         let choice := match v.decision with
+          | .higher issued proposed pred =>
+            s!"{alternative} issued={issued} proposed={proposed} predictedPerSpeakerSec={pred}"
           | .rise issued proposed room step linear quadratic pred audit =>
             -- The solver prices the renewal tail to infinity. Also
             -- intersect each predicted round with the actual score
@@ -15928,7 +16055,7 @@ set_option maxHeartbeats 400000 in
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
-    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--jump-refill NUM DEN] [--transit-us N] [--trace-levels] [--price-epoch N | --price-epochs FIRST LAST | --price-rise N | --price-admission B R] [--windows] [--limits-only] | --self-test"
+    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--jump-refill NUM DEN] [--transit-us N] [--trace-levels] [--price-epoch N | --price-epochs FIRST LAST | --price-rise N | --price-higher N J | --price-admission B R] [--windows] [--limits-only] | --self-test"
     IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
     IO.println "--prior FILE --limits-only evaluates timing, static propagation, queue and packet-loss bounds for that law."
     IO.println "--proof-prior selects the unmeasured historical inputs for replay."
@@ -15952,6 +16079,7 @@ def main (args : List String) : IO Unit := do
     IO.println "--jump-refill NUM DEN allows NUM/DEN extra source frames per elapsed slot beyond the speed limit on restarts."
     IO.println "--dev-win-half H sets the median window to 2H+1 reports for both the controller and the bounds."
     IO.println "--windows scores sender decisions, request deadlines and covered clock error from timestamp exchanges."
+    IO.println "--price-higher N J replays grid index J at timer N only if it exceeds every issued deadline."
     IO.println "--price-rise N prices a common increase to held deadlines at sender timer epoch N."
     IO.println "  finiteGain clips the nominal continuation to the score window. commandExtraMs measures stored deadlines."
     IO.println "--price-epoch N replays the forecast proposal at sender timer epoch N (first completed round is 1)."
@@ -16059,6 +16187,9 @@ def main (args : List String) : IO Unit := do
         (parseOptions paired ["--price-epoch","2"]).toOption.isNone &&
         (parseOptions paired ["--price-epochs","1","2"]).toOption.isNone &&
         (parseOptions paired ["--price-rise","2"]).toOption.isNone &&
+        (parseOptions paired ["--price-higher","2","3"]).toOption.isNone &&
+        (parseOptions {} ["--price-higher","2","0"]).toOption.isNone &&
+        (parseOptions {} ["--price-higher","2","3"]).toOption.map Options.priceRequest == some (some (.higher 2 3)) &&
         (parseOptions {} ["--price-rise","0"]).toOption.isNone &&
         (parseOptions {} ["--price-rise","2"]).toOption.map Options.priceRequest == some (some (.rise 2)) &&
         (parseOptions paired ["--price-admission","2","0"]).toOption.isNone &&

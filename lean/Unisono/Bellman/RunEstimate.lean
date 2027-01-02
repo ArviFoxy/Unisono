@@ -561,7 +561,7 @@ private theorem held_set {Ω : Type} [MeasurableSpace Ω] {l : Ω → List (ℕ 
   simp only [eq,Bool.false_or] at hm
   exact (measurableSet_singleton true).preimage hm
 
-private theorem measurable_scan {Ω : Type} [MeasurableSpace Ω] {m : Ω → ℝ}
+theorem measurable_scan {Ω : Type} [MeasurableSpace Ω] {m : Ω → ℝ}
     {a : Ω → ℕ → Bool} (hm : Measurable m) (ha : ∀ k, MeasurableSet {p | a p k}) (n : ℕ) :
     Measurable (fun p => receiptScan (m p) (a p) n) := by
   induction n with
@@ -1798,7 +1798,7 @@ def senderBudget (B : ℕ) (α : ℝ≥0) : ℝ≥0∞ :=
   ENNReal.ofReal (∫ p, ∑ j ∈ range B, (exposure dep kn B α : ℝ) *
     max 0 (endpoint dep la c hk mode j true p) ∂unifiedMeasure)
 
-private theorem integrate_exposure (B : ℕ) (α : ℝ≥0)
+theorem integrate_exposure (B : ℕ) (α : ℝ≥0)
     {f : ℕ → UnifiedSpace H R → ℝ} {m : ℝ} (hm : 0 ≤ m)
     (hi : ∀ j, Integrable (f j) unifiedMeasure) (hp : ∀ j p, 0 ≤ f j p)
     (hb : ∀ j p, f j p ≤ if active dep la c hk j p then m else 0) :

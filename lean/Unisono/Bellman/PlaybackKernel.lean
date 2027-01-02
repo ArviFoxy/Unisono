@@ -239,3 +239,49 @@ def BufferLimit.price (q : BufferLimit K) (s incoming : K) : Nat :=
     | some l => paceCount s (sSub incoming l) (some 0)
 
 end Unisono.Solutions.Tight.Bellman
+
+namespace Unisono.Solutions.Tight.Bellman.Higher
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
+
+variable {H : Type} {R : Nat} {K : Type} [WorldScalar K]
+
+/-- Index zero keeps the actual transmission. A replacement sets a single
+deadline above every issued one, including fractional descents. -/
+def eligible (p : DerivedParams K) (lv : List (Fin R × K)) (j : Nat) : Bool :=
+  let g := max 1 p.knobs.latGrid
+  decide (0 < j ∧ j ≤ g) && (List.finRange R).all fun r =>
+    AlgScalar.lt (assocGet lv r s0) (gridPoint g p.knobs.maxLat j)
+
+def levels (p : DerivedParams K) (lv : List (Fin R × K)) (j : Nat) : List (Fin R × K) :=
+  if eligible p lv j then
+    lv.map fun item => (item.1,gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j)
+  else lv
+
+/-- Prices per speaker-second. Use the variance about the actual mean.
+Equal fractional deadlines have zero spread too. The service term prices
+the unavailable fraction at each speaker and deadline. -/
+structure Bill (K : Type) where
+  timing : K
+  motion : K
+  unavailable : K
+
+def Bill.total (q : Bill K) : K := sAdd (sAdd q.timing q.motion) q.unavailable
+
+def bill [prior : Unisono.Spec.WorldPrior K] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old lv : List (Fin R × K)) (target : K) (cost : Fin R → Nat → K) : Bill K :=
+  let x := fun r => assocGet lv r s0
+  let denom := AlgScalar.ofNat (max 1 R)
+  let timing := levelMean fun r =>
+    let d := sSub (x r) target
+    sAdd (sMul p.weights.latency (x r)) (sMul p.weights.tracking (sMul d d))
+  ⟨sAdd timing (sDiv (levelSpread p x) denom),sDiv (motionPrice cfg p old x) denom,
+    levelMean fun r => cost r (timerBin p r lv)⟩
+
+/-- Maximize the signed saving, breaking ties in favor of the live
+action. Reuse the sender's finite search. -/
+def best (g : Nat) (gain : Nat → K) : Nat :=
+  (cheapestCap g fun j => sNeg (gain j)).1
+
+end Unisono.Solutions.Tight.Bellman.Higher
